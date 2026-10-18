@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.tools/
+native/zkvfl-prover/target/
+outputs/
+tmp/
