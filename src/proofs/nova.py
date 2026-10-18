@@ -16,7 +16,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = "tiny-cnn-q256-v1"
+PROFILE = "tiny-cnn-q256-v2"
 
 
 class ProverUnavailable(RuntimeError):
@@ -63,6 +63,16 @@ class NovaBackend:
             )
         except OSError as exc:
             raise ProverUnavailable("Could not start the native Nova prover") from exc
+        try:
+            info = self._call({"op": "info"})
+            if info.get("profile") != PROFILE:
+                raise ProverUnavailable(
+                    f"Native prover profile {info.get('profile')!r} does not match {PROFILE}. "
+                    "Rebuild it with scripts/setup_zk_toolchain.ps1."
+                )
+        except Exception:
+            self.close()
+            raise
 
     def __enter__(self) -> "NovaBackend":
         return self

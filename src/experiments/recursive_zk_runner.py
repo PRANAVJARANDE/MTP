@@ -19,7 +19,7 @@ from src.defenses.layer_selection import layer_importance_from_gradients, select
 from src.defenses.randomness import SecureGenerator
 from src.defenses.sampling import VerificationSampler, select_sample_ids
 from src.models.fixedpoint_cnn import FixedPointCNN, StepTrace, quantize_images
-from src.proofs.nova import NovaBackend, ProofGenerationError, ProverUnavailable
+from src.proofs.nova import PROFILE, NovaBackend, ProofGenerationError, ProverUnavailable
 from src.proofs.training_protocol import (
     ClientPrivateState, RoundSubmission, commit_training, make_challenge,
     register_dataset, training_schedule,
@@ -42,16 +42,28 @@ class RoundMetric:
     proof_generation_time: float = 0.0
     proof_verification_time: float = 0.0
     proof_size_bytes: int = 0
+    profile: str = PROFILE
 
 
 def validate_profile(config: ZKVFLConfig) -> None:
     config.validate()
-    if (config.image_size, config.conv_filters, config.num_classes) != (4, 1, 2):
-        raise ValueError("Nova v1 requires image_size=4, conv_filters=1, num_classes=2; use configs/zkvfl_nova.json")
-    if config.batch_size != 1 or config.learning_rate != 1 / 16:
-        raise ValueError("Nova v1 proves per-sample SGD: batch_size=1, learning_rate=0.0625")
+    required = {
+        "image_size": 4, "conv_filters": 1, "num_classes": 2,
+        "batch_size": 1, "learning_rate": 1 / 16,
+    }
+    conflicts = [
+        f"{name}={getattr(config, name)!r} (required {value})"
+        for name, value in required.items() if getattr(config, name) != value
+    ]
+    if conflicts:
+        raise ValueError(
+            f"Unsupported settings for the compiled {PROFILE} proof circuit: "
+            + "; ".join(conflicts)
+            + ". These five settings are fixed by the circuit. Client counts, "
+            "rounds, dataset sizes and proof sample counts can be adjusted independently."
+        )
     if config.proof_sample_count > 8:
-        raise ValueError("Nova v1 limits proof_sample_count to 8 for bounded circuit size")
+        raise ValueError(f"{PROFILE} limits proof_sample_count to 8 for bounded circuit size")
 
 
 def _as_layers(values: tuple[int, ...]) -> dict[str, np.ndarray]:
@@ -125,7 +137,10 @@ class RecursiveZKExperiment:
             pass_probability_decay=config.pass_probability_decay, seed=config.seed,
         )
         self.previous_params: list[int] | None = None
-        self.output = config.output_dir / mode
+        # Changing optimizer arithmetic changes the proven relation. Preserve
+        # earlier profiles' metrics and proofs rather than overwriting them.
+        self.run_output = config.output_dir / PROFILE
+        self.output = self.run_output / mode
         self.output.mkdir(parents=True, exist_ok=True)
 
     def run(self) -> list[RoundMetric]:
@@ -133,7 +148,7 @@ class RecursiveZKExperiment:
         metrics = [RoundMetric(0, self.mode, loss, accuracy)]
         for round_index in range(1, self.config.num_rounds + 1):
             metrics.append(self._round(round_index))
-            _write_metrics(self.config.output_dir / f"{self.mode}_metrics.csv", metrics)
+            _write_metrics(self.run_output / f"{self.mode}_metrics.csv", metrics)
         return metrics
 
     def _round(self, round_index: int) -> RoundMetric:
@@ -287,21 +302,24 @@ def main() -> None:
     parser.add_argument("--attack-type", choices=["simple", "delta", "disguised"])
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    config = load_zkvfl_config(args.config)
     mapping = {
         "run_mode": "run_mode", "rounds": "num_rounds", "clients": "num_clients",
         "malicious_clients": "num_malicious_clients", "selected_clients": "selected_clients_per_round",
         "proof_samples": "proof_sample_count", "seed": "seed", "partition": "partition_mode",
         "attack_type": "attack_type", "output_dir": "output_dir",
     }
-    config = replace(config, **{
-        target: getattr(args, source) for source, target in mapping.items() if getattr(args, source) is not None
-    })
-    validate_profile(config)
+    try:
+        config = load_zkvfl_config(args.config)
+        config = replace(config, **{
+            target: getattr(args, source) for source, target in mapping.items() if getattr(args, source) is not None
+        })
+        validate_profile(config)
+    except (OSError, ValueError, TypeError) as exc:
+        parser.error(f"Invalid configuration in {args.config}: {exc}")
     plan = ["no_attack", "attacked_fedavg", "zkvfl"] if config.run_mode == "all" else [
         "zkvfl" if config.run_mode == "zkp" else config.run_mode
     ]
-    print("Profile: tiny-cnn-q256-v1; Nova + IPA + compressed Spartan ZK proofs", flush=True)
+    print(f"Profile: {PROFILE}; Nova + IPA + compressed Spartan ZK proofs", flush=True)
     print("Proof scope: challenged training steps and selected layer updates, authenticated to precommitted data/checkpoints.", flush=True)
     try:
         with NovaBackend(args.prover) as backend:
@@ -309,7 +327,7 @@ def main() -> None:
                 RecursiveZKExperiment(config, mode, backend).run()
     except ProverUnavailable as exc:
         parser.exit(2, str(exc) + "\n")
-    print(f"Artifacts written to {config.output_dir.resolve()}", flush=True)
+    print(f"Artifacts written to {(config.output_dir / PROFILE).resolve()}", flush=True)
 
 
 if __name__ == "__main__":

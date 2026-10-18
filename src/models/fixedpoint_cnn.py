@@ -1,13 +1,14 @@
 """The integer CNN whose training arithmetic is constrained by the Nova circuit.
 
-Version 1 deliberately fixes the architecture: a 4 x 4 grayscale image, one
+Version 2 deliberately fixes the architecture: a 4 x 4 grayscale image, one
 3 x 3 valid convolution, ReLU, and a dense layer with two outputs.  Integer
-values represent real values divided by 256.  Every rescale uses mathematical
-floor division (including negative values), and SGD has learning rate 1/16.
+values represent real values divided by 256. Forward and backward rescaling
+uses mathematical floor division; SGD rounds to nearest, with ties away from
+zero, at learning rate 1/16 to avoid directional rounding drift.
 The loss is half the sum of squared output errors against a one-hot target;
 the backward pass uses the usual straight-through rescale and ReLU rules.
-This is a separate, explicitly specified training algorithm from the floating
-point softmax CNN.  Its traces contain private samples and must stay client
+This integer training algorithm matches the native proof circuit exactly.
+Its traces contain private samples and must stay client
 side; only the cryptographic proof and commitments belong in server messages.
 """
 
@@ -93,6 +94,18 @@ def _rescale(numerator: int, denominator: int = SCALE) -> int:
     return _bounded(numerator // denominator, "rescaled value")
 
 
+def _sgd_delta(gradient: int) -> int:
+    """Round gradient/16 to nearest, with exact half ties away from zero.
+
+    Work entirely with integers. In particular, equally small positive and
+    negative gradients cause equally sized updates, including zero updates.
+    The native v2 circuit constrains this same signed rounding relation.
+    """
+    _bounded(gradient, "SGD gradient")
+    magnitude = (abs(gradient) + LEARNING_RATE_DENOMINATOR // 2) // LEARNING_RATE_DENOMINATOR
+    return _bounded(-magnitude if gradient < 0 else magnitude, "SGD update")
+
+
 def _patches(inputs: Sequence[int]) -> tuple[tuple[int, ...], ...]:
     return tuple(
         tuple(inputs[(row + kr) * 4 + col + kc] for kr in range(3) for kc in range(3))
@@ -127,7 +140,7 @@ def compute_step(
     sample_id: int = 0,
     step_index: int = 0,
 ) -> StepTrace:
-    """Compute the precise v1 arithmetic relation, using Python integer math.
+    """Compute the precise v2 arithmetic relation, using Python integer math.
 
     Parameter order is convolution weights (row major, 9), conv bias (1),
     dense weights (class major, 2 x 4), and dense biases (2).  Both layers
@@ -164,7 +177,7 @@ def compute_step(
     ) + errors
     gradients = conv_gradients + fc_gradients
     after = tuple(
-        _bounded(param - _rescale(gradient, LEARNING_RATE_DENOMINATOR), "after_params")
+        _bounded(param - _sgd_delta(gradient), "after_params")
         for param, gradient in zip(params, gradients)
     )
     return StepTrace(
@@ -218,7 +231,7 @@ def quantize_images(images: np.ndarray) -> np.ndarray:
 
 
 class FixedPointCNN:
-    """Deterministic trainable model matching the fixed Nova circuit v1."""
+    """Deterministic trainable model matching the fixed Nova circuit v2."""
 
     image_size = 4
     kernel_size = 3
@@ -254,7 +267,7 @@ class FixedPointCNN:
         shapes = {"conv_w": (1, 1, 3, 3), "conv_b": (1,), "fc_w": (4, 2), "fc_b": (2,)}
         arrays = {name: np.asarray(params[name]) for name in shapes}
         if any(arrays[name].shape != shape for name, shape in shapes.items()):
-            raise ValueError("parameter shapes do not match the fixed-point CNN v1")
+            raise ValueError("parameter shapes do not match the fixed-point CNN v2")
         self.set_flat_params(
             list(arrays["conv_w"].flat)
             + list(arrays["conv_b"].flat)

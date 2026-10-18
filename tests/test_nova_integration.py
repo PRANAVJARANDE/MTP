@@ -71,6 +71,7 @@ class NativeNovaTests(unittest.TestCase):
             corrupted = dict(self.proof, proof=text)
             self.assertFalse(self.backend.verify(self.expected, corrupted))
         self.assertFalse(self.backend.verify(self.expected, dict(self.proof, profile="hash-simulator")))
+        self.assertFalse(self.backend.verify(self.expected, dict(self.proof, profile="tiny-cnn-q256-v1")))
         self.assertFalse(self.backend.verify(self.expected, None))
 
     def test_public_artifact_contains_no_private_witness_fields(self):

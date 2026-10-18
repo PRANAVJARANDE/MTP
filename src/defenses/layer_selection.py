@@ -5,9 +5,6 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from src.models.numpy_cnn import Params
-
-
 CNN_LAYER_GROUPS: dict[str, tuple[str, ...]] = {
     "conv": ("conv_w", "conv_b"),
     "fc": ("fc_w", "fc_b"),
@@ -15,13 +12,13 @@ CNN_LAYER_GROUPS: dict[str, tuple[str, ...]] = {
 
 
 def layer_importance_from_gradients(
-    gradient_sums: Params,
+    gradient_sums: Mapping[str, np.ndarray],
     layer_groups: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, float]:
     """Return I_l = ||G_l||_2 / sum_k ||G_k||_2.
 
     A layer includes its weights and biases, so its norm is the Euclidean
-    norm of their concatenation. By default the NumPy CNN's tensors are
+    norm of their concatenation. By default the CNN's parameter tensors are
     grouped into conv and fc; other tensor names remain individual layers.
     Explicit groups must partition all supplied gradient tensors.
     Zero gradients yield zero importance for every layer.

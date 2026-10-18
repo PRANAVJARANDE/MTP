@@ -9,12 +9,19 @@ Pallas/Vesta, transparent IPA polynomial commitments, recursive Nova folding,
 and Spartan compression. Only `CompressedSNARK` is serialized. The uncompressed
 IVC state contains private information and is never exported.
 
-The circuit profile `tiny-cnn-q256-v1` is a 4x4 grayscale image, one 3x3
+The circuit profile `tiny-cnn-q256-v2` is a 4x4 grayscale image, one 3x3
 convolution filter, ReLU, and a two-output dense layer. Arithmetic has scale
 256; the loss derivative is squared-error, and SGD uses a learning-rate
-denominator of 16. Signed values are bounded to `[-2^20, 2^20)` and all division
-uses mathematical floor with constrained nonnegative remainders. See the
-matching integer implementation in `src/models/fixedpoint_cnn.py`.
+denominator of 16. SGD rounds the signed gradient divided by 16 to nearest,
+with ties away from zero: `sign(g) * ((abs(g) + 8) // 16)`. Its constrained
+implementation is `floor((g + 7 + nonnegative_bit(g)) / 16)`, using the sign
+bit from the gradient's signed range decomposition. Small negative gradients
+therefore do not accumulate the upward drift caused by floor SGD rounding.
+Signed values are bounded to `[-2^20, 2^20)`. Forward and backward rescaling
+by 256 continues to use mathematical floor with constrained nonnegative
+remainders. See the matching integer implementation in
+`src/models/fixedpoint_cnn.py`. Version 1 proofs use a different training
+relation and must be regenerated for this profile.
 
 Every recursive step proves the complete forward calculation and the selected
 layer's backward/SGD transition. Selecting only one layer actually removes the
@@ -51,7 +58,8 @@ cargo test --release --locked --manifest-path native/zkvfl-prover/Cargo.toml -- 
 The final command includes real two-sample recursive proving, compression,
 verification, and public-statement tampering checks. The ordinary tests check
 the arithmetic R1CS directly, including forged selected updates with matching
-forged commitments, wrong data openings, negative rounding, ReLU at zero,
+forged commitments, rejection of old floor SGD traces, signed nearest rounding
+and ties, wrong data openings, ReLU at zero,
 range overflow, and the intended scope of omitted layer updates.
 
 ## Worker operations

@@ -14,11 +14,12 @@ from src.models.fixedpoint_cnn import (
     compute_step,
     quantize_images,
     validate_trace,
+    _sgd_delta,
 )
 
 
 class FixedPointCNNTests(unittest.TestCase):
-    def test_known_convolution_backward_and_signed_floor_update(self):
+    def test_known_convolution_backward_and_symmetric_nearest_update(self):
         params = [0] * 20
         params[4] = SCALE
         params[10] = SCALE
@@ -32,10 +33,23 @@ class FixedPointCNNTests(unittest.TestCase):
             6, 1, -4, -14, -19, -24, -34, -39, -44, -80,
             -55, -66, -99, -110, 30, 36, 54, 60, -176, 96,
         ))
-        self.assertEqual(trace.after_params[2], 1)  # -4 // 16 is -1.
-        self.assertEqual(trace.after_params[4], SCALE + 2)
-        self.assertEqual(trace.after_params[18:], (11, -6))
+        self.assertEqual(trace.after_params, (
+            0, 0, 0, 1, 257, 2, 2, 2, 3, 5,
+            259, 4, 6, 7, -2, 254, -3, -4, 11, -6,
+        ))
         self.assertTrue(validate_trace(trace))
+
+    def test_sgd_rounding_is_symmetric_at_ties_and_range_boundaries(self):
+        cases = {0: 0, 1: 0, 7: 0, 8: 1, 9: 1, 15: 1, 16: 1,
+                 23: 1, 24: 2, 25: 2, VALUE_BOUND - 1: 65536}
+        for gradient, expected in cases.items():
+            with self.subTest(gradient=gradient):
+                self.assertEqual(_sgd_delta(gradient), expected)
+                self.assertEqual(_sgd_delta(-gradient), -expected)
+        self.assertEqual(_sgd_delta(-VALUE_BOUND), -65536)
+        for gradient in (VALUE_BOUND, -VALUE_BOUND - 1):
+            with self.assertRaises(ValueError):
+                _sgd_delta(gradient)
 
     def test_relu_zero_and_negative_pre_activation_block_conv_gradient(self):
         params = [0] * 20

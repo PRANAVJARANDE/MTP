@@ -13,7 +13,7 @@ Python runtime dependency. Rust dependencies are pinned by `Cargo.lock`, includi
 `nova-snark` 0.76.0; Rust 1.88 or later is required. The setup script installs
 Rust and dependencies from their official distribution services inside `.tools/`.
 
-## Training relation: tiny-cnn-q256-v1
+## Training relation: tiny-cnn-q256-v2
 
 The implementation proves a defined integer algorithm, not IEEE float64 NumPy
 execution. Images are clipped to [-1,1] and quantized with ties-to-even rounding
@@ -25,17 +25,25 @@ outside the proven relation. Training has:
 - ReLU and a class-major 2x4 dense matrix with two biases;
 - squared-error loss against the scale-256 one-hot target;
 - explicit straight-through fixed-point backward arithmetic;
-- per-sample SGD, using `parameter - floor(gradient/16)`.
+- per-sample SGD, using `parameter - nearest_away_from_zero(gradient/16)`.
 
-All rescalings use mathematical floor division, including negative values.
-Each quotient and ordinary scalar is constrained to the signed interval
-[-2^20, 2^20). Remainders are range constrained to [0,256), or [0,16) for SGD.
+Forward and backward rescalings by 256 use mathematical floor division,
+including negative values. SGD instead uses exact integer nearest rounding,
+with half ties away from zero: `sign(g) * ((abs(g) + 8) // 16)`. In particular,
+equal small positive and negative gradients both produce zero updates.
+The Rust circuit constrains a signed gradient's nonnegative bit `b`, forms
+`g + 7 + b`, and applies floor division by 16 to obtain exactly that rounded
+update. A prover cannot choose the rounding direction. Each quotient and
+ordinary scalar is constrained to [-2^20, 2^20). Remainders are constrained to
+[0,256), or [0,16) for the adjusted SGD division.
 ReLU's derivative is zero at zero. Products, sums, label encoding and selected
 parameter transitions are constrained in the field; quotient/range constraints
 prevent accepting modular arithmetic in place of the specified small integers.
 
 The wire parameter order is convolution weights (9), convolution bias (1),
 dense weights class-major (8), and dense biases (2). All layers train normally.
+FedAvg retains its specified integer floor rounding; only SGD update rounding
+changed in v2.
 
 For each challenged step the circuit checks:
 
@@ -82,6 +90,13 @@ returns only the compressed proof and nonprivate measurements. Verification
 uses the retained server statement rather than a statement supplied by the proof.
 A request file supplied by an attacker is not an independently trusted request.
 
+Results are stored under `output_dir/tiny-cnn-q256-v2/`, including the mode CSVs
+and a subdirectory per mode for requests, proofs and audits. Earlier profile
+outputs are left untouched. The Python worker boundary checks the native
+`info` profile on startup, before sending data or witnesses; a stale executable
+must be rebuilt. Old v1 proof artifacts do not prove the v2 arithmetic relation
+and are rejected explicitly. Regenerate proofs with the current backend.
+
 This small prototype transfers complete commitment vectors; it does not claim
 that this public metadata is constant-sized. Salts and checkpoint values remain
 in client memory. The FL simulation runs on one machine; it is not a network
@@ -106,7 +121,7 @@ The screenshots describe an abstract binary Fold/Prove/Verify construction.
 This implementation is a **Nova-based adaptation**, using sequential folding
 rather than a balanced tree of independently completed SNARK proofs. Salted
 Poseidon data/checkpoint commitments authenticate the samples and trace;
-polynomial commitments operate inside Nova/Spartan. The old hash tree is not used.
+polynomial commitments operate inside Nova/Spartan.
 
 Primary framework reference: [Microsoft Nova](https://github.com/microsoft/Nova).
 The arithmetic relation, protocol binding and Python/native interoperability in
@@ -159,7 +174,8 @@ python -m unittest discover -s tests -v
 .\scripts\test_zkp.ps1
 ```
 
-Fast Python tests cover exact model arithmetic, negative rounding, registration,
+Fast Python tests cover exact model arithmetic, signed ties and rounding symmetry,
+an eight-round training-quality regression, prover profile mismatches, registration,
 boundary/model/schedule substitutions, immutable records, random sampling and
 probability recalibration. Native R1CS tests cover honest witnesses, forged
 updates with matching forged commitments, incorrect data/checkpoint openings,

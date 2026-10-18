@@ -4,9 +4,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src.models.numpy_cnn import Params
-
-
 @dataclass
 class AnomalyTracker:
     num_clients: int
@@ -19,8 +16,8 @@ class AnomalyTracker:
 
     def update(
         self,
-        global_params: Params,
-        client_params: dict[int, Params],
+        global_params: dict[str, np.ndarray],
+        client_params: dict[int, dict[str, np.ndarray]],
         sample_counts: dict[int, int],
     ) -> dict[int, float]:
         deltas = {
@@ -50,7 +47,7 @@ class AnomalyTracker:
         return dict(self.scores)
 
 
-def _flatten_delta(params: Params, global_params: Params) -> np.ndarray:
+def _flatten_delta(params: dict[str, np.ndarray], global_params: dict[str, np.ndarray]) -> np.ndarray:
     pieces = [(params[name] - global_params[name]).ravel() for name in sorted(params)]
     return np.concatenate(pieces)
 

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
+    sync::OnceLock,
     time::Instant,
 };
 
@@ -35,7 +36,7 @@ type PP = PublicParams<E1, E2, TrainingCircuit>;
 type Proof = CompressedSNARK<E1, E2, TrainingCircuit, S1, S2>;
 type PK = nova_snark::nova::ProverKey<E1, E2, TrainingCircuit, S1, S2>;
 type VK = nova_snark::nova::VerifierKey<E1, E2, TrainingCircuit, S1, S2>;
-const PROFILE: &str = "tiny-cnn-q256-v1";
+const PROFILE: &str = "tiny-cnn-q256-v2";
 const BOUND: i128 = 1 << 20;
 const Q: i128 = 256;
 
@@ -61,8 +62,16 @@ fn parse_field(s: &str) -> Result<F, String> {
 fn decimal(f: F) -> String {
     BigUint::from_bytes_le(f.to_repr().as_ref()).to_str_radix(10)
 }
+fn poseidon_constants() -> PoseidonConstantsCircuit<F> {
+    // Parameter generation is deterministic and expensive. Share immutable
+    // constants across commitments; each oracle still owns a fresh state.
+    static CONSTANTS: OnceLock<PoseidonConstantsCircuit<F>> = OnceLock::new();
+    CONSTANTS
+        .get_or_init(PoseidonConstantsCircuit::default)
+        .clone()
+}
 fn commit(domain: u64, salt: F, values: &[i64]) -> F {
-    let mut ro = PoseidonRO::<F>::new(PoseidonConstantsCircuit::default());
+    let mut ro = PoseidonRO::<F>::new(poseidon_constants());
     ro.absorb(F::from(domain));
     ro.absorb(salt);
     ro.absorb(F::from(values.len() as u64));
@@ -344,7 +353,7 @@ fn hash_circuit<CS: ConstraintSystem<F>>(
         parse_field(salt)
             .map_err(|_| SynthesisError::Unsatisfiable("invalid commitment salt".into()))
     })?;
-    let mut ro = PoseidonROCircuit::<F>::new(PoseidonConstantsCircuit::default());
+    let mut ro = PoseidonROCircuit::<F>::new(poseidon_constants());
     ro.absorb(&d.a);
     ro.absorb(&salt);
     ro.absorb(&len.a);
@@ -626,10 +635,9 @@ fn check_update<CS: ConstraintSystem<F>>(
     after: &Num,
     gradient: &Num,
 ) -> Result<(), SynthesisError> {
-    let delta = rescale(
-        cs.namespace(|| "SGD floor gradient divided by 16"),
+    let delta = sgd_delta(
+        cs.namespace(|| "SGD rounded gradient divided by 16"),
         gradient,
-        16,
     )?;
     cs.enforce(
         || "SGD parameter transition",
@@ -640,10 +648,48 @@ fn check_update<CS: ConstraintSystem<F>>(
     Ok(())
 }
 
+fn sgd_delta<CS: ConstraintSystem<F>>(mut cs: CS, gradient: &Num) -> Result<Num, SynthesisError> {
+    // For signed bounded g, nearest rounding with ties away from zero is
+    // floor((g + 7 + [g >= 0]) / 16). The sign bit comes from the constrained
+    // offset-binary decomposition, so a prover cannot choose the rounding side.
+    let nonnegative = signed_range(cs.namespace(|| "gradient range and sign"), gradient)?;
+    let adjusted = alloc(
+        cs.namespace(|| "rounding numerator"),
+        gradient.v + 7 + (gradient.v >= 0) as i128,
+    )?;
+    cs.enforce(
+        || "signed nearest rounding offset",
+        |lc| {
+            lc + gradient.a.get_variable() + (F::from(7), CS::one()) + nonnegative.get_variable()
+                - adjusted.a.get_variable()
+        },
+        |lc| lc + CS::one(),
+        |lc| lc,
+    );
+    rescale(cs.namespace(|| "rounded quotient"), &adjusted, 16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nova_snark::frontend::test_cs::TestConstraintSystem;
+
+    #[test]
+    fn cached_poseidon_constants_preserve_commitment_vectors() {
+        // Captured with uncached parameter generation, before this optimization.
+        let data: Vec<i64> = (0..18).collect();
+        let checkpoint: Vec<i64> = std::iter::once(3).chain(-10..10).collect();
+        for _ in 0..2 {
+            assert_eq!(
+                decimal(commit(1, parse_field("12345").unwrap(), &data)),
+                "2587031280432869871152352325944385193664417050542384250290498284873086469229"
+            );
+            assert_eq!(
+                decimal(commit(2, F::ZERO, &checkpoint)),
+                "23631830560469751851506724659296978851528518889660578207591472336598646633793"
+            );
+        }
+    }
 
     // Independently hand-calculated convolution/SGD fixture shared with Python.
     fn fixture() -> Witness {
@@ -658,7 +704,7 @@ mod tests {
         let next = p
             .iter()
             .zip(gradients)
-            .map(|(p, g)| p - g.div_euclid(16))
+            .map(|(p, g)| p - g.signum() * ((g.abs() + 8) / 16))
             .collect();
         Witness {
             trace: Trace {
@@ -785,6 +831,79 @@ mod tests {
             let q = rescale(cs.namespace(|| "division"), &n, 256).unwrap();
             assert_eq!(q.v, v.div_euclid(256));
             assert!(cs.is_satisfied());
+        }
+    }
+    #[test]
+    fn sgd_rounding_is_symmetric_with_ties_away_from_zero() {
+        for v in [
+            -BOUND,
+            -BOUND + 1,
+            -257,
+            -256,
+            -255,
+            -25,
+            -24,
+            -23,
+            -17,
+            -16,
+            -15,
+            -9,
+            -8,
+            -7,
+            -1,
+            0,
+            1,
+            7,
+            8,
+            9,
+            15,
+            16,
+            17,
+            23,
+            24,
+            25,
+            255,
+            256,
+            257,
+            BOUND - 1,
+        ] {
+            let mut cs = TestConstraintSystem::<F>::new();
+            let gradient = alloc(cs.namespace(|| "gradient"), v).unwrap();
+            let delta = sgd_delta(cs.namespace(|| "SGD rounding"), &gradient).unwrap();
+            assert_eq!(delta.v, v.signum() * ((v.abs() + 8) / 16), "g={v}");
+            assert!(cs.is_satisfied(), "g={v}");
+        }
+    }
+    #[test]
+    fn old_floor_updates_fail_with_matching_forged_commitments() {
+        // With zero activations, the dense biases are exactly their errors.
+        // A small negative error used to increase the bias on every step.
+        for g in [-9i64, -1, 1, 8, 9] {
+            let mut w = fixture();
+            w.trace.before_params = vec![0; 20];
+            w.trace.input = vec![0; 16];
+            w.trace.before_params[18] = 256 + g;
+            w.trace.after_params = w.trace.before_params.clone();
+            w.trace.after_params[18] -= g.signum() * ((g.abs() + 8) / 16);
+            let honest = statement(&w, [true, true]);
+            assert!(check(w.clone(), &honest).0, "nearest trace g={g}");
+
+            let old_delta = g.div_euclid(16);
+            let nearest_delta = g.signum() * ((g.abs() + 8) / 16);
+            if old_delta != nearest_delta {
+                w.trace.after_params[18] = w.trace.before_params[18] - old_delta;
+                let forged = statement(&w, [false, true]);
+                assert!(!check(w, &forged).0, "old floor trace g={g}");
+            }
+        }
+    }
+    #[test]
+    fn sgd_rounding_rejects_gradient_range_overflow() {
+        for v in [-BOUND - 1, BOUND] {
+            let mut cs = TestConstraintSystem::<F>::new();
+            let gradient = alloc(cs.namespace(|| "gradient"), v).unwrap();
+            sgd_delta(cs.namespace(|| "SGD rounding"), &gradient).unwrap();
+            assert!(!cs.is_satisfied());
         }
     }
     #[test]

@@ -49,7 +49,7 @@ def label_skew_partition(
     """Create a non-IID label-skew split.
 
     Each client receives mostly one preferred label plus a smaller mixed share.
-    This keeps Phase 3-style heterogeneity available for the full zkVFL runner
+    This provides heterogeneous data for the zkVFL runner
     without needing external datasets.
     """
 

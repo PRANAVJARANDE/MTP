@@ -1,4 +1,4 @@
-"""Configuration for the zkVFL prototype."""
+"""Configuration for the recursive Nova CNN training implementation."""
 
 import json
 from dataclasses import dataclass
@@ -9,31 +9,30 @@ from pathlib import Path
 @dataclass(frozen=True)
 class ZKVFLConfig:
     seed: int = 7
-    run_mode: str = "all"
-    num_clients: int = 6
-    num_rounds: int = 12
+    run_mode: str = "zkp"
+    num_clients: int = 2
+    num_rounds: int = 1
     local_epochs: int = 1
-    batch_size: int = 24
-    learning_rate: float = 0.04
-    train_samples: int = 720
-    test_samples: int = 240
-    image_size: int = 8
-    num_classes: int = 3
-    conv_filters: int = 4
-    data_noise_scale: float = 0.35
+    batch_size: int = 1
+    learning_rate: float = 0.0625
+    train_samples: int = 8
+    test_samples: int = 16
+    image_size: int = 4
+    num_classes: int = 2
+    conv_filters: int = 1
+    data_noise_scale: float = 0.25
     prototype_strength: float = 1.00
     label_skew_major_fraction: float = 0.70
-    num_malicious_clients: int = 3
-    attacker_ratio: float = 0.50
+    num_malicious_clients: int = 1
     attack_type: str = "disguised"
-    attack_noise_scale: float = 1.00
-    partition_mode: str = "label_skew"
-    selected_clients_per_round: int = 3
-    proof_sample_count: int = 4
+    attack_noise_scale: float = 0.05
+    partition_mode: str = "iid"
+    selected_clients_per_round: int = 2
+    proof_sample_count: int = 2
     layer_threshold: float = 0.10
     anomaly_decay: float = 0.70
     pass_probability_decay: float = 0.60
-    output_dir: Path = Path("outputs/zkvfl")
+    output_dir: Path = Path("outputs/nova")
 
     def validate(self) -> None:
         if self.num_clients <= 1:
@@ -66,8 +65,6 @@ class ZKVFLConfig:
             raise ValueError("label_skew_major_fraction must be in (0, 1)")
         if not 0 <= self.num_malicious_clients < self.num_clients:
             raise ValueError("num_malicious_clients must be between 0 and num_clients - 1")
-        if not 0 <= self.attacker_ratio < 1:
-            raise ValueError("attacker_ratio must be in [0, 1)")
         if self.attack_type not in {"simple", "delta", "disguised"}:
             raise ValueError("attack_type must be simple, delta, or disguised")
         if self.partition_mode not in {"iid", "label_skew"}:
