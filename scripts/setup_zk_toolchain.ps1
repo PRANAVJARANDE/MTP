@@ -37,7 +37,7 @@ $env:PATH = "$linkerDirectory;$(Join-Path $env:CARGO_HOME 'bin');$env:PATH"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $linkerDirectory 'x86_64-w64-mingw32-gcc.exe'
 $env:CC = $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER
 if (-not $SkipBuild) {
-    & $cargo +stable-x86_64-pc-windows-gnu build --release --locked --manifest-path (Join-Path $workspace 'native\zkvfl-prover\Cargo.toml')
+    & $cargo +stable-x86_64-pc-windows-gnu build --release --locked --manifest-path (Join-Path $workspace 'native\zkvfl-prover\Cargo.toml') --bins
     if ($LASTEXITCODE -ne 0) { throw 'Native ZKP backend build failed.' }
-    Write-Output (Join-Path $workspace 'native\zkvfl-prover\target\release\zkvfl-prover.exe')
+    Write-Output (Join-Path $workspace 'native\zkvfl-prover\target\release\vgg11-prover.exe')
 }

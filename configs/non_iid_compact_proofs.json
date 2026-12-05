@@ -1,0 +1,18 @@
+{
+  "seed": 7,
+  "num_clients": 8,
+  "num_rounds": 10,
+  "train_samples": 50000,
+  "validation_samples": 5000,
+  "test_samples": 10000,
+  "dirichlet_alpha": 0.1,
+  "proof_threshold": 1.0,
+  "threshold_use_verification_history": false,
+  "evaluation_interval": 1,
+  "report_interval": 1,
+  "cpu_threads": 4,
+  "calibration_proof_profile": "cifar10-vgg11-calibration-compact-q65536-v1",
+  "output_dir": "outputs/non_iid_comparison/compact_proofs_seed7_10rounds",
+  "initial_model_path": "outputs/non_iid_comparison/seed7_8clients_100rounds/initial_model.json",
+  "export_excel": true
+}

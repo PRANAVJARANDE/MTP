@@ -1,0 +1,18 @@
+{
+  "seed": 7,
+  "num_rounds": 1,
+  "num_clients": 4,
+  "train_samples": 4200,
+  "validation_samples": 200,
+  "test_samples": 100,
+  "local_epochs": 1,
+  "dirichlet_alpha": 10.0,
+  "selected_clients_per_round": 1,
+  "proof_sample_count": 2,
+  "layer_threshold": 0.15,
+  "cpu_threads": 4,
+  "validation_backtracking": false,
+  "require_learning_gate": true,
+  "export_excel": true,
+  "output_dir": "outputs/vgg11_zk/one_round_validation"
+}

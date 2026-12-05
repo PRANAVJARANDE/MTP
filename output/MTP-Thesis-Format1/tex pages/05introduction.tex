@@ -1,0 +1,61 @@
+\setchapterheader{CHAPTER 1. INTRODUCTION}
+\refstepcounter{section}
+\section*{Chapter 1\\ \\INTRODUCTION}
+\thispagestyle{chapterstart}
+\phantomsection
+\label{chap:intro}
+\addcontentsline{toc}{section}{1 Introduction}
+
+\emph{This chapter introduces federated learning and explains how
+free-riding threatens reliable participation. It motivates the need to
+verify local training while reducing unnecessary proof requests for
+honest clients outlining the thesis objectives.}
+
+\subsection{Background}
+\noindent Federated learning (FL) enables multiple clients to train a shared model while keeping their raw data on their own devices~\cite{mcmahan2017fedavg}. At the start of each round, a central server distributes the current global model to the participating clients. Each client trains its copy of the model on local data and sends the resulting model parameters or update to the server. In Federated Averaging (FedAvg), the server combines the local models, typically weighting each by the number of training samples held by the client. The resulting global model is then distributed for the next round. This approach is useful when data are collected across devices or organisations and are difficult or undesirable to centralise~\cite{kairouz2021advances}.
+
+\noindent Keeping data and training on the client creates a verification problem. The server receives an update, but it has limited visibility into how the update was produced. This matters when participation gives clients access to the shared model or another benefit, since clients can submit updates without performing the expected local training. At the same time, genuine updates can differ substantially because clients collect different kinds of data. A verification mechanism must therefore account for both dishonest participation and legitimate variation across clients.
+
+\subsection{Free-Rider Clients}
+\noindent A \emph{free-rider} is a client that seeks the benefits of participation while avoiding the cost of local training~\cite{lin2019freeriders}. A free-rider submits an update that appears plausible even though it was not learned from its local data. Prior work describes attacks that return a perturbed version of the global model or use the model's history to imitate changes produced by genuine training~\cite{fraboni2021freerider}.
+
+\noindent When fabricated updates are included in aggregation, they can dilute the contributions of clients that performed training and slow global learning~\cite{liu2026zkvfl}. Free-riding also creates an imbalance in participation costs. Honest clients spend computation time and energy on local training, while free-riders can gain access to the resulting model without making a comparable contribution.
+
+\subsection{Motivation}\label{sec:motivation}
+\noindent The main motivation of this thesis is to ensure that honest clients with non-IID data do not bear an unnecessary zero-knowledge proof (ZKP) burden. When clients have different class distributions, an honest client's update can deviate substantially from the average update. If audit selection relies on deviation alone, the same honest client may repeatedly spend computation time and energy generating proofs. zkVFL provides cryptographic evidence of local training by verifying selected training steps and layers~\cite{liu2026zkvfl}. The question is how to decide which clients should be asked to prove their work.
+
+\noindent \textbf{Part~1} improves the scoring used to select clients for ZKP verification by combining update deviation with each client's verification history. A successful proof lowers the client's priority for subsequent audits, helping reduce repeated proof requests even when its updates remain unusual. Part~1 also implements classifier calibration to mitigate the effect of local class imbalance on model updates~\cite{qiao2025roflcca}.
+
+\noindent \textbf{Part~2} will develop a server-side digital twin to account for client resource availability when scheduling proof requests~\cite{alzami2025dtzkfed}. It will also refine proof generation and evaluate the integrated framework in terms of model accuracy, verification cost and resistance to free-riding.
+
+\subsection{Objectives}\label{sec:objectives}
+\noindent The goal of the thesis is a federated learning framework that is \emph{robust} to dishonest clients, \emph{efficient} enough for resource-constrained devices and \emph{verifiable} in the sense that the server holds cryptographic evidence of local training. The concrete objectives, in the order in which they are pursued (Fig.~\ref{fig:workplan}), are:
+\begin{enumerate}
+\item \textbf{O1 -- Base verifiable FL.} Build a federated pipeline with client sampling, the three standard free-rider attacks, anomaly-aware selection of clients for proof requests, and a verification step, and measure it against plain averaging and detection baselines.
+% \item \textbf{O2 -- Bias-aware verifiable FL.} Add classifier calibration and alignment on the client side so that honest clients with heterogeneous data produce more consistent updates and are not penalised as anomalies~\cite{qiao2025roflcca}.
+\item \textbf{O2 -- Bias-aware verifiable FL.} Use client-side classifier calibration to mitigate the effects of class imbalance in non-IID settings~\cite{qiao2025roflcca}. Incorporate verification history into audit selection so that a large deviation from the global model alone does not repeatedly trigger proof requests for honest clients.
+\item \textbf{O3 -- Reputation-based client recognition.} Replace the per-round anomaly score with a persistent reputation that combines proof outcomes and update behaviour, and use it for sampling and for weighting during aggregation~\cite{ghanta2026zkrbfl}.
+\item \textbf{O4 -- Digital-twin assisted, energy-aware verification.} Maintain a server-side digital twin of each client's resources and use it to decide when, and how much, a client should prove, so that verification does not exhaust weak devices~\cite{alzami2025dtzkfed}.
+\item \textbf{O5 -- Integration and evaluation.} Combine the modules, add update norm-bound checks, and evaluate accuracy, verification cost and security against the baselines.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \makebox[\linewidth][c]{%
+        \includegraphics[width=\linewidth]{figures/workplan.png}%
+    }
+    \caption{Phase-wise work plan of the thesis}
+    \label{fig:workplan}
+\end{figure}
+
+\subsection{Contributions of this Report}
+\noindent This report documents the work completed in Part~1 of the Master's Thesis Project (MTP). Its main contributions are as follows.
+\begin{itemize}
+\item A review of related work on training verification, resource-aware verification, client reputation, non-IID data and update constraints, identifying the gaps that motivate the project (Chapter~\ref{chap:lit}).
+\item A zkVFL prototype that trains a compact VGG11 model on CIFAR-10, selects clients for audit, and generates and verifies zero-knowledge proofs for sampled local training steps (Chapter~\ref{chap:method}).
+\item An implementation of classifier calibration under non-IID data partitions, with a paired experimental setup for comparing federated training with and without calibration. The calibrated condition also supports proof generation for sampled classifier calibration steps (Chapters~\ref{chap:method} and~\ref{chap:results}).
+\item A reputation-based audit policy that retains client verification history across rounds and uses this history alongside update anomaly scores to prioritise subsequent proof requests (Chapter~\ref{chap:method}).
+\end{itemize}
+
+\subsection{Report Organisation}
+\noindent Chapter~\ref{chap:lit} reviews related work and identifies the research gaps. Chapter~\ref{chap:method} describes the system and threat model, the base zkVFL prototype, the calibration method for non-IID data, and the reputation-based audit policy. Chapter~\ref{chap:results} presents the experimental evaluation and discusses its implications for the next phase. The remaining work in Part~2 includes the digital twin, further optimisation of proof generation and audit scheduling, and the evaluation of the integrated framework.

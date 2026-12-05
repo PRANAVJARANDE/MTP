@@ -1,0 +1,6 @@
+{
+  "base_config": "configs/non_iid_per_round.json",
+  "seeds": [7, 17, 27, 37, 47],
+  "dirichlet_alphas": [0.1, 1.0],
+  "output_dir": "outputs/non_iid_study/honest_5seeds_100rounds"
+}

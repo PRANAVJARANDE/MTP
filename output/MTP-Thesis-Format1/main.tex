@@ -1,0 +1,153 @@
+\documentclass[12pt]{article}
+\usepackage[english]{babel}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,float,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{parskip}
+\usepackage{vmargin}
+\usepackage{setspace}
+\usepackage{multicol}
+\usepackage{enumitem} % for customizing lists
+\usepackage{acronym}
+\usepackage{caption}  % For captions (optional, but recommended)
+\usepackage{chngcntr}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{ragged2e}
+
+\usepackage{url}
+\usepackage{fancyhdr}
+\usepackage{tocloft}
+\usepackage[hidelinks]{hyperref}
+
+
+\usepackage{makecell}
+\usepackage{booktabs} 
+
+\title{Towards a Robust, Efficient and Verifiable Federated Learning Framework: Zero-Knowledge Defence against Free-Rider Clients}
+\author{Pranav Jarande}
+
+% Redefine section and subsection numbering in Roman numerals
+%\renewcommand{\thesection}{\roman{section}}  % For sections
+%\renewcommand{\thesubsection}{\thesection.\roman{subsection}}  % For subsections
+
+\onehalfspacing
+
+% Customize ToC formatting
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}} % Dots for sections
+\renewcommand{\cftsubsecleader}{\cftdotfill{\cftdotsep}} % Dots for subsections
+\cftsetindents{section}{0em}{2.3em} % Indent for sections
+\cftsetindents{subsection}{2.3em}{3.2em} % Indent for subsections
+\setlength{\cftbeforesecskip}{0.5em} % Space before section entries
+\setlength{\cftbeforesubsecskip}{0.2em} % Space before subsection entries
+
+\setmarginsrb{2.2 cm}{2.5 cm}{2.2 cm}{2.5 cm}{1 cm}{1.5 cm}{1 cm}{1.5 cm}
+
+\makeatletter
+\let\thetitle\@title
+\let\theauthor\@author
+\let\thedate\@date
+\makeatother
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\theauthor}
+\lhead{\thetitle}
+\cfoot{\thepage}
+
+\fancypagestyle{romanstyle}{
+    \fancyhf{} % clear all header and footer fields
+    \renewcommand{\headrulewidth}{0pt} % remove header line
+    \renewcommand{\footrulewidth}{0pt} % remove footer line
+    \rhead{\thepage} % only show page number at top right
+}
+
+\pagestyle{fancy}
+\fancyhf{} % Clear default headers/footers
+
+% Define header: Chapter number and title on the left, page number on the right
+\fancyhead[L]{\leftmark}
+\fancyhead[R]{\thepage}
+
+\newcommand{\setchapterheader}[1]{%
+  \fancyhead[L]{\textit{#1}}%
+}
+
+\fancypagestyle{chapterstart}{
+    \fancyhf{} % Clear header and footer
+    \rhead{\thepage} % Page number at top right
+    \renewcommand{\headrulewidth}{0pt} % No header line
+}
+
+\begin{document}
+
+% Title Page
+\hypersetup{pageanchor=false}
+\thispagestyle{empty}
+\input{tex pages/01title-page}
+\clearpage
+
+% Start Roman numeral numbering for prelim pages
+\pagenumbering{roman}
+\hypersetup{pageanchor=true}
+\pagestyle{romanstyle} % use clean Roman style
+
+% Declaration
+\phantomsection
+\addcontentsline{toc}{section}{Candidate's Declaration}
+\input{tex pages/02declaration}
+\clearpage
+
+\input{tex pages/03abstract}
+\clearpage
+
+\input{tex pages/04acknowledgements}
+\clearpage
+
+% Table of Contents without page number
+\thispagestyle{empty}
+\renewcommand{\contentsname}{Table of Contents}
+\tableofcontents
+\clearpage
+
+% List of Figures
+\addcontentsline{toc}{section}{List of Figures}
+\listoffigures
+\clearpage
+
+\phantomsection
+\addcontentsline{toc}{section}{List of Tables}
+\listoftables
+\clearpage
+
+% List of Abbreviations
+\input{tex pages/listofabbr}
+\clearpage
+
+% Switch to Arabic numbers for main chapters
+\pagenumbering{arabic}
+\setcounter{page}{1}
+\pagestyle{fancy}
+
+
+
+
+
+% Introduction and subsequent sections
+\pagestyle{fancy}
+\input{tex pages/05introduction}
+\clearpage
+\input{tex pages/06systemdesignandarchitecture}
+\clearpage
+\input{tex pages/07implementation}
+\clearpage
+\input{tex pages/08results}
+\clearpage
+\input{tex pages/09limitations}
+\clearpage
+\input{tex pages/10references}
+
+\end{document}

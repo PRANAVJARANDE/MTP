@@ -1,0 +1,48 @@
+% File: 03abstract.tex
+% To be included in main.tex using \input{tex pages/03abstract}
+
+\addcontentsline{toc}{section}{Abstract}
+
+\begin{center}
+    \textbf{\Large ABSTRACT}
+\end{center}
+
+\setlength{\parskip}{0.7em}
+
+\noindent
+\textbf{Federated learning (FL)} allows multiple clients to train a shared
+model while keeping their raw data on their own devices. In each round,
+clients train the current global model on their local data and send model
+updates to a central server, which aggregates them. Because the server cannot
+directly observe local training, a \textbf{free-rider} can skip the prescribed
+computation and submit a fabricated update. Detecting such behaviour from the
+updates alone is difficult when client data are \textbf{non-identically
+distributed (non-IID)}. An honest client with a different mix of classes can
+produce a legitimate update that appears anomalous and may therefore face
+\textbf{unnecessary verification}.
+
+This project builds on \textbf{zkVFL} by using \textbf{zero-knowledge proofs}
+to verify selected local training steps without revealing the underlying
+training examples. In Part~1 of the Master's Thesis Project (MTP), a
+\textbf{reputation-based scoring mechanism} was implemented to carry
+verification history across rounds. Successful verification lowers a client's
+priority for subsequent audits, while failed verification triggers a
+follow-up audit. Part~1 also implements non-IID client partitions and a
+\textbf{classifier calibration} step that uses \textbf{balanced synthetic
+features} derived from class prototypes. The non-IID partitions model
+realistic differences in client data, while calibration aims to reduce the
+effect of local class imbalance on classifier updates. Together, calibration
+and verification history are intended to reduce unnecessary proof requests
+for honest clients whose data differ from those of other participants.
+
+Part~2 will develop a \textbf{server-side digital twin} to track client
+resource availability and use it to schedule proof requests according to
+device capacity and energy constraints. The next phase will also refine the
+audit policy and proof generation to reduce computational overhead while
+maintaining effective verification and global model performance.
+
+\vspace{0.7cm}
+
+\noindent\textbf{Keywords:} Federated learning, free-rider attacks,
+zero-knowledge proofs, reputation scoring, non-IID data, classifier
+calibration, digital twins.

@@ -1,0 +1,509 @@
+\setchapterheader{CHAPTER 2. SYSTEM DESIGN AND ARCHITECTURE}
+\refstepcounter{section}
+\section*{Chapter 2\\ \\System Design and Architecture}
+\thispagestyle{chapterstart}
+\phantomsection
+\label{chap:lit}
+\addcontentsline{toc}{section}{2 System Design and Architecture}
+
+\emph{This chapter describes the system architecture and how clients
+and the server interact during training, verification, and aggregation.
+It explains how classifier calibration addresses non-IID data and how
+reputation scores guide the selection of clients for zero-knowledge
+proof verification.}
+
+\subsection{Architectural Overview}\label{sec:architecture-overview}
+
+\subsubsection{Design Goal and Threat Model}
+
+The system builds on zkVFL~\cite{liu2026zkvfl}. In ordinary federated
+learning, a client returns its trained model to the server, which has limited
+visibility into the computation that produced it. A free-rider can exploit
+this gap by submitting a plausible model update without performing the
+prescribed local training. The coordinator in this design constructs
+verification challenges, checks proofs, and aggregates updates.
+
+The main design goal is to make local training auditable while limiting the
+proof burden placed on honest clients. An unusual update is a useful signal
+for deciding where verification effort should go. In a non-IID setting,
+however, an honest client may produce an unusual update simply because its
+class distribution differs from the federation's. Two mechanisms address
+different parts of this problem. Classifier calibration reduces the
+influence of local class imbalance on the last layer. Reputation-based audit
+selection adjusts the priority of future proof requests using the client's
+verification history. The proof itself supplies evidence about the sampled
+training computation.
+
+\subsubsection{Client and Server Responsibilities}
+
+Figure~\ref{fig:system-architecture} shows the logical division of
+responsibilities in the Part~1 prototype. The client holds its training
+examples, local model, and the private information required to open its
+commitments. It trains on real images and, in the calibrated condition,
+generates synthetic features and updates the final classifier layer. The
+server holds the global model, public commitment records, per-client audit
+state, and the aggregated class statistics needed for the next round. It
+constructs the audit request, verifies the response, and aggregates the
+local models. The prototype simulates these roles on a single host.
+
+At the start of a round, the server supplies the global parameters and, when
+available, the preceding round's class statistics. Clients return their
+local model parameters and commitments to their training traces. In the
+calibrated condition they also supply one feature prototype for each class
+observed locally. A selected client receives a challenge after submitting
+its commitments and sends back a proof. Raw training images, commitment
+openings, and intermediate training states are kept on the client side of
+this logical interface. Class prototypes and model updates are shared
+summaries. The prototype provides no formal differential privacy guarantee
+for those summaries.
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/system-architecture.png}
+    \caption{Logical architecture of the Part~1 prototype. The class-statistics
+    path is used in the calibrated condition.}
+    \label{fig:system-architecture}
+\end{figure}
+
+\subsection{Model and Data Organisation}\label{sec:architecture-model}
+
+\subsubsection{Federated Objective and Non-IID Data}
+
+Let \(K\) be the number of participating clients, \(\mathcal D_i\) the
+training set of client \(i\), \(n_i=|\mathcal D_i|\), and
+\(N=\sum_{i=1}^{K}n_i\). With \(e_y\) denoting the one-hot vector for class
+\(y\), the sample loss and federated objective are written as
+\begin{align}
+    \ell(\theta;x,y)
+        &= \tfrac12 \lVert f_\theta(x)-e_y\rVert_2^2,\\
+    F_i(\theta)
+        &= \frac{1}{n_i}\sum_{(x,y)\in\mathcal D_i}\ell(\theta;x,y),
+        & F(\theta)&=\sum_{i=1}^{K}\frac{n_i}{N}F_i(\theta).
+\end{align}
+The sample-count weights follow the FedAvg design~\cite{mcmahan2017fedavg}.
+Different class proportions change the local objectives \(F_i\). Local
+training can therefore move in different directions even when all clients
+start from the same model and execute the same algorithm.
+
+The experimental partition is constructed class by class. For class \(c\),
+let \(N_c\) be the number of available training images with label \(c\).
+The allocation probabilities and resulting client counts are sampled as
+\begin{align}
+    \mathbf p_c
+        &\sim \operatorname{Dirichlet}(\alpha\mathbf 1_K),\\
+    (n_{1,c},\ldots,n_{K,c})
+        &\sim \operatorname{Multinomial}(N_c,\mathbf p_c).
+\end{align}
+The corresponding shuffled images are assigned to clients without
+duplication. In the rare case of an empty partition, one example is moved
+from the largest client partition. Smaller \(\alpha\) tends to produce a
+more uneven allocation of each class. The non-IID study includes
+\(\alpha=0.1\) and \(\alpha=1.0\) to represent stronger and milder skew
+under the same partitioning procedure. The validation and test sets are
+held separately from client training data.
+
+\subsubsection{Compact VGG11 and Local Optimisation}
+
+The prototype uses a reduced-width VGG11 on \(32\times32\) RGB CIFAR-10
+images. The eight convolutional layers have output widths
+\((1,2,2,2,4,4,4,4)\), with five max-pooling stages. The dense part has
+dimensions \(4\rightarrow16\rightarrow16\rightarrow10\). Hidden layers
+use LeakyReLU with negative slope \(1/8\), and the output layer is linear.
+The model has \(1{,}166\) trainable parameters. Write
+\begin{equation}
+    f_\theta(x)=Wh_\phi(x)+b,\qquad
+    \theta=(\phi,W,b),\qquad
+    W\in\mathbb R^{10\times16},\quad b\in\mathbb R^{10}.
+\end{equation}
+Here \(h_\phi(x)\in\mathbb R^{16}\) is the feature vector after the
+activation of the second dense layer, and \(W,b\) are the parameters of
+\texttt{fc3}. Every client begins round \(t\) with the same server model
+\(\theta^t\) and uses an assigned schedule that visits each local example
+once per epoch. Ordinary image training applies stochastic gradient
+updates to the complete model. Denote the model after this stage by
+\(\theta_{i,\mathrm{img}}^t\). This model supplies both the features used to
+compute class prototypes and the starting point for classifier calibration.
+
+Training uses signed fixed-point arithmetic with scale \(Q=2^{16}\).
+Parameters and intermediate values are represented by scaled integers, and
+multiplications are rescaled with floor division. The gradient is clipped
+coordinate by coordinate to the fixed-point interval \([-Q,Q]\), and the
+learning rate is \(1/128\). Implementing the same arithmetic in the
+training and proof paths makes the sampled transition reproducible. The
+fixed-point calibration update is given explicitly below.
+
+\subsection{Client-Side Classifier Calibration}\label{sec:architecture-calibration}
+
+\subsubsection{Local Class Prototypes}
+
+The calibration design adapts the class-prototype component of
+RoFLCCA~\cite{qiao2025roflcca}. After ordinary training in round \(t\),
+client \(i\) applies its updated feature extractor
+\(h_{\phi_{i,\mathrm{img}}^t}\) to its local images. For a class \(c\)
+present in its data, let
+\(\mathcal D_{i,c}=\{(x,y)\in\mathcal D_i:y=c\}\). The client computes
+\begin{equation}
+    p_{i,c}^{t}
+        = \frac{1}{|\mathcal D_{i,c}|}
+          \sum_{(x,y)\in\mathcal D_{i,c}}
+          h_{\phi_{i,\mathrm{img}}^t}(x)
+        \in\mathbb R^{16}.
+    \label{eq:local-class-prototype}
+\end{equation}
+Feature coordinates are converted from fixed-point integers to real
+values before computing the mean. A client submits a prototype for each
+class it contains. These prototypes are computed from the local model
+after image training and before calibration.
+
+\subsubsection{Server Aggregation of Class Statistics}
+
+Let \(\mathcal I_c^t\) be the clients that supplied a prototype for class
+\(c\), and let \(m_c^t=|\mathcal I_c^t|\). The server computes the
+coordinate-wise mean and population variance across those prototypes,
+\begin{align}
+    \mu_c^t
+        &=\frac{1}{m_c^t}\sum_{i\in\mathcal I_c^t}p_{i,c}^t,
+        \label{eq:server-prototype-mean}\\
+    v_c^t
+        &=\frac{1}{m_c^t}\sum_{i\in\mathcal I_c^t}
+           (p_{i,c}^t-\mu_c^t)^{\odot 2}.
+        \label{eq:server-prototype-variance}
+\end{align}
+The symbol \({}^{\odot 2}\) denotes element-wise squaring. Every client
+that reports class \(c\) has equal weight in these equations, regardless
+of how many samples of that class it holds. This serves a different
+purpose from sample-count-weighted model aggregation. The variance
+describes the spread of \emph{client prototypes}. For example, if a
+coordinate has prototype values \(0.2\) and \(0.6\), its mean is \(0.4\)
+and its variance is \(0.04\), so the sampling standard deviation is
+\(0.2\). A class contributed by one client has zero between-client
+variance. A class with no contributors is omitted from the statistics.
+
+\subsubsection{Balanced Synthetic Features and Round Timing}
+
+The class statistics produced in round \(t\) are used in round \(t+1\),
+as shown in Fig.~\ref{fig:calibration-flow}. Thus, the first round of the
+calibrated condition performs image training and collects prototypes. Calibration begins
+once previous-round statistics are available. For every available class,
+each client draws the same configured number \(M\) of synthetic vectors.
+For a draw of class \(c\) in round \(t\), the client uses
+\begin{align}
+    \epsilon_{i,c,j}^t &\sim \mathcal N(0,I_{16}),\\
+    z_{i,c,j}^t
+        &=\mu_c^{t-1}+\sqrt{v_c^{t-1}}\odot\epsilon_{i,c,j}^{t},
+           & j&=1,\ldots,M .
+    \label{eq:synthetic-feature-draw}
+\end{align}
+The square root and the product \(\odot\) are coordinate-wise. The
+resulting Gaussian has diagonal covariance
+\(\operatorname{diag}(v_c^{t-1})\). The configured comparison uses
+\(M=32\) per available class, so all available classes have equal
+representation in the synthetic training set. The client generates these
+features locally using the distributed statistics. The feature vector
+is quantised by scaling by \(Q\), rounding to the nearest integer with
+ties to even, and clipping to \([-2^{22},2^{22}-1]\) coordinate-wise.
+The standard calibration profile zero-pads the vector to the shared
+proof input size. The classifier consumes its first 16 coordinates.
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/calibration-flow.png}
+    \caption{Calibration uses previous-round class statistics and
+    current-round local image parameters. Current-round prototypes
+    supply the statistics for the following round.}
+    \label{fig:calibration-flow}
+\end{figure}
+
+\subsubsection{Classifier Loss, Gradients, and Update Rule}
+
+Let \(S_i^t\) denote the synthetic feature-label pairs for client \(i\).
+Calibration starts with the \(W,b\) from
+\(\theta_{i,\mathrm{img}}^t\) and keeps its feature extractor fixed. It
+optimises the squared one-hot objective
+\begin{equation}
+    L_{\mathrm{cal},i}^{t}(W,b)
+        = \frac{1}{|S_i^t|}
+          \sum_{(z,c)\in S_i^t}
+          \tfrac12\|Wz+b-e_c\|_2^2 .
+    \label{eq:calibration-objective}
+\end{equation}
+For one synthetic pair \((z,c)\), define the logits \(a=Wz+b\) and the
+residual \(r=a-e_c\). By the chain rule,
+\begin{equation}
+    \frac{\partial\ell_{\mathrm{cal}}}{\partial a}=r,\qquad
+    \nabla_W\ell_{\mathrm{cal}}=rz^\top,\qquad
+    \nabla_b\ell_{\mathrm{cal}}=r .
+    \label{eq:calibration-gradients}
+\end{equation}
+The weight gradient has shape \(10\times16\); its \((k,j)\) entry is
+\(r_k z_j\). The bias gradient has ten entries. Calibration therefore
+updates 170 parameters in \texttt{fc3}, while all earlier parameters
+remain fixed. Training uses one stochastic gradient step per scheduled
+synthetic pair. The configured comparison uses one calibration epoch.
+
+For the exact implementation, let \(\widehat W,\widehat b,\widehat z\)
+denote the fixed-point integers. Write
+\(\operatorname{clip}_{Q}(u)=\min(Q,\max(-Q,u))\), and apply all
+rounding and clipping operations component-wise. The implemented step is
+\begin{align}
+    \widehat a
+        &= \left\lfloor \frac{\widehat W\widehat z}{Q}\right\rfloor
+           +\widehat b,\qquad
+    \widehat r=\widehat a-Qe_c,\\
+    \widehat g_W
+        &= \operatorname{clip}_{Q}\!\left(
+           \left\lfloor \frac{\widehat r\widehat z^\top}{Q}\right\rfloor
+           \right),
+        & \widehat g_b&=\operatorname{clip}_{Q}(\widehat r),\\
+    D(u)&=\operatorname{sgn}(u)
+           \left\lfloor\frac{|u|+64}{128}\right\rfloor,\\
+    \widehat W^{+}&=\widehat W-D(\widehat g_W),
+        & \widehat b^{+}&=\widehat b-D(\widehat g_b).
+    \label{eq:fixed-point-calibration-update}
+\end{align}
+Here \(D\) applies the learning rate with rounding to the nearest integer
+and ties away from zero. This rounding belongs to the update rule. It is
+separate from the rounding used to quantise the Gaussian draws.
+
+The final local model \(\theta_i^t\) contains the image-trained feature
+extractor and the recalibrated head. The baseline condition uses
+\(\theta_{i,\mathrm{img}}^t\) directly. In the calibrated condition the
+server uses \(\theta_i^t\) for scoring and aggregation. This gives
+underrepresented classes equal exposure during the synthetic calibration
+step, while the feature extractor still learns from each client's real
+images. The implementation uses classifier calibration as the adaptation
+of RoFLCCA. The full alignment and adversarial-training procedures of
+that work are outside the prototype.
+
+\subsection{Reputation-Based Selection for Verification}
+\label{sec:architecture-reputation}
+
+\subsubsection{Deviation Score}
+
+For round \(t\), flatten each client's final model into a vector. Define
+its update \(\Delta_i^t=\theta_i^t-\theta^t\) and the sample-weighted
+mean update \(\overline\Delta^t=\sum_i(n_i/N)\Delta_i^t\). The server
+combines the distance and directional deviation from the mean,
+\begin{align}
+    d_i^t &= \lVert\Delta_i^t-\overline\Delta^t\rVert_2,\\
+    a_i^t &=
+      \frac{d_i^t}{\max(\max_j d_j^t,10^{-12})}
+      +\frac{1-\cos(\Delta_i^t,\overline\Delta^t)}{2},\\
+    A_i^t &=\beta A_i^{t-1}+(1-\beta)a_i^t .
+    \label{eq:anomaly-score}
+\end{align}
+The cosine is computed from the dot product divided by the product of
+the two norms. The implementation uses cosine \(1\) when that product
+is at most \(10^{-12}\). The initial score is \(A_i^0=10^{-6}\), and
+the configured decay parameter is \(\beta=0.7\). Smoothing captures
+recent update behaviour across rounds, while verification outcomes are
+held separately.
+
+\subsubsection{Proof History and Sampling}
+
+Let \(m_i^t\) be the verification multiplier available at the beginning
+of round \(t\), with \(m_i^1=1\). After a successful audit it is updated by
+\begin{equation}
+    m_i^{t+1}=\max(10^{-12},\,\rho m_i^t),
+    \qquad \rho=0.6\ \text{in the configured policy}.
+    \label{eq:proof-history}
+\end{equation}
+Without a successful audit the multiplier is retained. The selector can
+also flag a client for a follow-up audit after a failed check and remove
+the flag once verification succeeds. In the honest-client experiment
+runners, a failed verification stops the round before aggregation.
+
+The weighted sampler starts with a uniform first-round draw. In later
+rounds the initial draw weight is
+\begin{equation}
+    w_i^t
+        =m_i^t
+         \max\!\left(
+            \frac{A_i^t}{\max(\max_j A_j^t,10^{-12})},\,10^{-12}
+         \right).
+    \label{eq:audit-weight}
+\end{equation}
+Eligible clients are sampled without replacement, with each draw
+proportional to the remaining weights. Flagged participants are included
+first. A client that repeatedly passes verification has a lower weight
+for the same anomaly score. Its chance of selection still depends on
+the other clients' scores and on the audit budget. The positive floor
+preserves eligibility. This is how verification history can reduce
+repeated audits for honest clients with skewed data.
+
+The paired non-IID comparison uses a different selection rule to isolate
+the effect of calibration. Both arms use the same inclusive anomaly
+threshold and disable the history multiplier in that comparison. With
+the configured above-threshold rule, client \(i\) is selected when
+\(A_i^t\geq 1.0\). The threshold selector also supports an optional
+history-adjusted score \(m_i^t A_i^t\). These policies govern proof
+requests. The model aggregation weights remain based on the real
+training sample counts.
+
+\subsection{Proof Generation and Verification}\label{sec:architecture-proof}
+
+\subsubsection{Commitments and Audit Challenges}
+
+During registration, the client commits to the preprocessed samples
+and labels using Poseidon-based commitments. In every round it also
+commits to the model checkpoints before and after training steps.
+The server forms its challenge after these records are submitted, using
+distinct sampled local example identifiers. If an example occurs in
+several epochs, one occurrence is chosen from the assigned schedule.
+The challenge binds the client, round, circuit profile, nonce, layer
+selection, and the relevant committed records. The server checks that
+the committed boundary states match the starting model and the submitted
+stage output. For a calibration proof, this means starting from the
+client's image-trained model and ending at its calibrated model.
+
+For image training, let \(g_{i,s,\ell}\) be the clipped gradient vector
+of layer \(\ell\) at local step \(s\), including weights and biases.
+The layer importance rule is
+\begin{equation}
+    I_{i,\ell}
+      =\frac{\left\|\sum_s g_{i,s,\ell}\right\|_2}
+             {\displaystyle\sum_{j}
+              \left\|\sum_s g_{i,s,j}\right\|_2} .
+\end{equation}
+If all these norms are zero, all importance scores are set to zero.
+The audit selects layers whose scores strictly exceed the configured
+threshold, with the highest-ranked layer as a fallback. The calibration
+audit selects \texttt{fc3} directly. Layer selection limits the work
+checked by the proof while ordinary image training still updates the
+complete model.
+
+\subsubsection{Proof Statement and Scope}
+
+For each challenged step, the private witness contains the registered
+training example or synthetic feature, its label, the parameters before
+and after the step, and the relevant commitment openings. The prover
+constructs a relation that checks the openings and the fixed-point
+update for the challenged layers. Nova folds the sampled step relations
+within the audit, and Spartan with an inner-product argument compresses
+the result into a proof for the server.\footnote{See Kothapalli, Setty
+and Tzialla, \emph{Nova: Recursive Zero-Knowledge Arguments from Folding
+Schemes}, Cryptology ePrint 2021/370, and Setty, \emph{Spartan: Efficient
+and General-Purpose zkSNARKs without Trusted Setup}, Cryptology ePrint
+2019/550.}
+
+The calibrated comparison uses separate proof profiles for the two
+stages. The image proof checks sampled real-image training steps. If
+the client was calibrated in the same round, a separate head proof
+checks sampled fixed-point updates on committed synthetic pairs, as in
+Eq.~\eqref{eq:fixed-point-calibration-update}. The shared boundary
+parameter vector connects the two stages. The audited computation is
+limited to the challenged steps and selected updates. Data provenance,
+the derivation of the class statistics, the Gaussian sampling
+procedure, unchallenged steps, and server aggregation are outside that
+proof statement.
+
+An optional compact calibration circuit represents the zero-padding
+coordinates as constants and reuses the representation of the frozen
+feature extractor across the step. These circuit changes reduce the
+work represented in a calibration proof while preserving the training
+arithmetic, commitments, sample counts, and calibration schedule.
+The verifier selects the circuit profile declared for the experiment.
+
+For intuition about the sampling budget, suppose the client has already
+been selected, the relevant layers are audited, and in a one-epoch
+schedule at least a fraction \(f\) of the distinct eligible steps are
+invalid. Sampling \(k\) different examples uniformly gives a miss
+probability bounded above by \((1-f)^k\). A conditional miss target
+\(\delta\), for \(0<f,\delta<1\), can therefore use
+\begin{equation}
+    k=\left\lceil \frac{\log\delta}{\log(1-f)}\right\rceil
+\end{equation}
+if the client has enough eligible examples and the budget fits the
+proof profile. This bound is conditional on the specified client and
+layer selection. The paired comparison uses a configured sample count
+per audit.
+
+\subsection{Round Workflow and Global Aggregation}\label{sec:architecture-round}
+
+Figure~\ref{fig:round-workflow} shows the order of computation and
+verification. The inputs to round \(t\) are the global model
+\(\theta^t\), the client audit state, and any class statistics produced
+in round \(t-1\). The workflow is as follows.
+
+\begin{enumerate}
+    \item The server provides the global model and available class
+    statistics to the clients.
+    \item Each client trains on its registered real images according to
+    the assigned schedule and commits to the resulting checkpoints. In
+    the calibrated condition, it also extracts current-round class
+    prototypes from the image-trained model.
+    \item If previous-round statistics are available in the calibrated
+    condition, each client generates balanced synthetic features,
+    calibrates \texttt{fc3}, and commits to the calibration checkpoints.
+    The final local model is submitted for server scoring.
+    \item The server calculates anomaly scores and applies the
+    configured selection policy. Selected clients produce image proofs
+    and, when calibration was performed, separate calibration proofs.
+    \item The server verifies the requested proofs. The implemented
+    honest-client runners stop an unsuccessful round before
+    aggregation. After verification succeeds, the server updates
+    the applicable audit history, aggregates the submitted final
+    models, and forms the next class statistics from the current
+    prototypes in the calibrated condition.
+\end{enumerate}
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/round-workflow.png}
+    \caption{One federated round in the Part~1 prototype. The audit
+    decision controls proof work, while sample counts control FedAvg.}
+    \label{fig:round-workflow}
+\end{figure}
+
+For a completed round, the fixed-point FedAvg update is
+\begin{equation}
+    \widehat\theta^{t+1}
+      =\left\lfloor
+        \frac{\sum_{i=1}^{K}n_i\widehat\theta_i^t}{\sum_{i=1}^{K}n_i}
+       \right\rfloor .
+    \label{eq:architecture-fedavg}
+\end{equation}
+The floor is applied per parameter. The weights \(n_i\) count real
+client samples. Synthetic calibration pairs influence the final local
+classifier through its gradient steps, while the FedAvg weighting
+continues to reflect the size of the real client datasets. In the
+paired comparison, both conditions start from the same initial
+parameters and use identical partitions, image schedules, and audit
+rules. Each condition maintains its own evolving model. With all
+clients honest, this design supports a comparison of calibration's
+effect on model performance, update deviations, and proof workload
+under label skew.
+
+\subsubsection{Measuring the Verification Burden}
+
+Let \(B_i^t\) equal \(1\) when client \(i\) is audited in round \(t\)
+and \(0\) otherwise. Let \(C_i^t\) indicate whether it completed
+calibration in that round. In the separate-proof workflow, the number
+of rounds that impose an audit on that client and the number of proofs
+it generates over \(T\) completed rounds are
+\begin{equation}
+    A_i^{\mathrm{count}}=\sum_{t=1}^{T} B_i^t,\qquad
+    P_i^{\mathrm{count}}=\sum_{t=1}^{T} B_i^t(1+C_i^t).
+\end{equation}
+A calibrated client selected for one audit may therefore generate two
+proofs. The experiment logs selection per client, consecutive audited
+rounds, proof counts, proof bytes, and proving and verification times.
+These measures distinguish repeated proof requests from the cost of
+generating an individual proof. The paired comparison can use these
+measures to assess calibration under the fixed threshold. A comparison
+of audit policies with identical training conditions is needed to
+measure the contribution of reputation separately.
+
+\subsection{Planned Part 2 Extension}\label{sec:architecture-digital-twin}
+
+The digital twin is planned as a server-side extension to the audit
+scheduler~\cite{alzami2025dtzkfed}. It will maintain a representation
+of client resource availability, such as computation capacity and
+available energy. The scheduler can use this information alongside
+audit priority when deciding when to request a proof and how large an
+audit to schedule. The existing separation between audit selection,
+proof verification, and model aggregation provides the point at which
+to add this capability. The remaining project will integrate the
+modules, investigate update norm bounds~\cite{lycklama2023rofl}, and
+evaluate the trade-offs among proof cost, model performance, and
+security.

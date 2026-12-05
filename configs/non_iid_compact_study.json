@@ -1,0 +1,6 @@
+{
+  "base_config": "configs/non_iid_compact_proofs.json",
+  "seeds": [7],
+  "dirichlet_alphas": [0.1, 1.0],
+  "output_dir": "outputs/non_iid_study/honest_12h_compact_proofs"
+}

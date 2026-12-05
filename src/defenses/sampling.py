@@ -138,3 +138,55 @@ def select_sample_ids(
     return sorted(int(sample_id) for sample_id in rng.choice(
         sample_count, size=min(sample_count, requested_count), replace=False,
     ))
+
+
+@dataclass
+class ThresholdVerificationSelector:
+    """Request proofs from every client meeting an inclusive score threshold."""
+
+    num_clients: int
+    threshold: float = 0.5
+    direction: str = "above"
+    pass_probability_decay: float = 0.6
+    use_verification_history: bool = False
+    probability_multipliers: dict[int, float] = field(default_factory=dict)
+    forced_clients: set[int] = field(default_factory=set)
+
+    def __post_init__(self):
+        if type(self.num_clients) is not int or self.num_clients < 1:
+            raise ValueError("num_clients must be a positive integer")
+        if isinstance(self.threshold, bool) or not math.isfinite(self.threshold) or not 0 <= self.threshold <= 2:
+            raise ValueError("threshold must be between 0 and 2")
+        if self.direction not in ("above", "below"):
+            raise ValueError("threshold direction must be above or below")
+        if not 0 < self.pass_probability_decay <= 1 or type(self.use_verification_history) is not bool:
+            raise ValueError("invalid verification history settings")
+        for client in range(self.num_clients):
+            self.probability_multipliers.setdefault(client, 1.0)
+        if set(self.probability_multipliers) != set(range(self.num_clients)) or any(
+            not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or not 0 < value <= 1
+            for value in self.probability_multipliers.values()
+        ):
+            raise ValueError("invalid stored verification multipliers")
+
+    def select(self, anomaly_scores):
+        priorities = {}
+        for client, score in anomaly_scores.items():
+            self._validate_client_id(client)
+            if isinstance(score, bool) or not math.isfinite(score) or score < 0:
+                raise ValueError("anomaly scores must be finite and nonnegative")
+            multiplier = self.probability_multipliers[client] if self.use_verification_history else 1.0
+            priorities[client] = float(score * multiplier)
+        if self.direction == "above":
+            selected = {client for client, value in priorities.items() if value >= self.threshold}
+        else:
+            selected = {client for client, value in priorities.items() if value <= self.threshold}
+        selected.update(self.forced_clients.intersection(priorities))
+        return sorted(selected), priorities
+
+    def update_after_verification(self, results):
+        VerificationSampler.update_after_verification(self, results)
+
+    def _validate_client_id(self, client_id):
+        if type(client_id) is not int or not 0 <= client_id < self.num_clients:
+            raise ValueError("invalid client ID")

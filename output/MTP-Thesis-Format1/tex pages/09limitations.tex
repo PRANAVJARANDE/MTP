@@ -1,0 +1,79 @@
+\setchapterheader{CHAPTER 5. CONCLUSION AND FUTURE SCOPE}
+\refstepcounter{section}
+\section*{Chapter 5\\ \\Conclusion and Future Scope}
+\thispagestyle{chapterstart}
+\phantomsection
+\label{chap:conclusion}
+\addcontentsline{toc}{section}{5 Conclusion and Future Scope}
+
+\emph{This chapter summarises the main findings and limitations of the
+study. Under stronger non-IID label skew, classifier calibration reduced
+audit requests for honest clients, while the additional calibration
+proof increased total proving time. The chapter also outlines future
+work on proof optimisation, reputation-based audit selection, and
+resource-aware verification using a digital twin.}
+
+\subsection{Conclusion}
+
+This thesis examined how federated learning can verify local training
+without placing an unnecessary proof burden on honest clients. In
+non-IID settings, differences in local class distributions can lead
+honest clients to produce model updates that deviate from the
+federation's average. When audit selection relies on update deviation
+alone, such clients may repeatedly be asked to prove that they trained
+correctly. The implemented framework addresses this problem through
+classifier calibration, zero-knowledge verification, and the use of
+verification history to guide future audit selection.
+
+In the paired evaluation, classifier calibration reduced audit
+requests for honest clients under stronger label skew. The same
+reduction was not observed under milder skew, which suggests that the
+effect of calibration on audit frequency depends on how data are
+distributed across clients. In addition, each audited client in the
+calibrated condition had to prove both local image training and the
+classifier update. As a result, fewer audit requests under stronger
+skew still led to greater overall proving effort.
+
+These observations show why verification efficiency should account for
+both how often clients are selected and how much computation each
+request requires. Improving audit selection can help reduce repeated
+requests for honest clients, while optimising the calibration proof can
+reduce the cost of each audit. Both improvements are needed to make
+verifiable federated learning more practical for clients with limited
+computational resources.
+
+\subsection{Limitations}
+
+\begin{enumerate}
+    \item \textbf{Additional proof generation time.}
+    Audited clients in the calibrated condition generated separate
+    proofs for image training and classifier calibration. The extra
+    calibration proof increased total proving time in both label-skew
+    settings.
+
+    \item \textbf{Sensitivity to the anomaly-score threshold.}
+    Choosing an appropriate threshold is difficult in federated
+    learning because honest clients with non-IID data can produce
+    updates with high anomaly scores. A low threshold can trigger
+    frequent proof requests for honest clients, while a high threshold
+    can leave suspicious updates unaudited. The threshold therefore
+    needs careful tuning to balance audit coverage and proof
+    generation cost.
+\end{enumerate}
+
+\subsection{Future Scope}
+
+The next phase will evaluate compact and joint proofs to reduce the
+cost of verifying classifier calibration. The comparison will use
+the same sampled training steps and measure proof generation time,
+verification time, and proof size. Longer runs across multiple seeds
+will also assess whether the observed changes in audit frequency and
+accuracy persist across client partitions.
+
+Part~2 will integrate a server-side digital twin to account for
+client compute and energy availability when scheduling proof
+requests. A controlled comparison with verification history enabled
+will assess whether reputation reduces repeated audits for honest
+clients with non-IID data. Separate runs with free-riders will
+evaluate whether the resulting policy can reduce honest-client
+burden while maintaining effective detection.

@@ -1,0 +1,172 @@
+
+
+\section{Results and Observations for the Non-IID Pilot}
+\label{sec:non-iid-pilot-results}
+
+\subsection{Experimental Setup and Scope}
+
+The completed pilot compared federated training with and without
+classifier calibration at two levels of non-IID label skew. Both
+conditions used the compact fixed-point VGG11 model on CIFAR-10.
+The original training split supplied \(45{,}000\) training images and a
+stratified validation set of \(5{,}000\) images. The official test split
+contained \(10{,}000\) images. All eight clients were honest. The
+Dirichlet concentration was \(\alpha=0.1\) for stronger label skew and
+\(\alpha=1.0\) for milder skew. In the observed partitions, the
+dominant class accounted for up to \(78.3\%\) of one client's data
+at \(\alpha=0.1\), compared with \(37.7\%\) at \(\alpha=1.0\).
+
+Each comparison used seed 7 and ran for 10 rounds per condition.
+Within a pair, both conditions shared the initial model, client
+partitions, real-image schedules and server audit rule. A client was
+selected for verification when its smoothed anomaly score reached
+\(1.0\). The verification-history multiplier was disabled in both
+conditions to isolate the effect of classifier calibration. The
+calibrated condition collected class prototypes in round 1. From round
+2, it used the preceding round's statistics to build synthetic features
+and update the classifier. Figure~\ref{fig:non-iid-results-flow} shows
+how completed and interrupted records were used.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/non-iid-results-flow.pdf}
+    \caption{Analysis flow for the saved non-IID runs. The completed pilot
+    supports round-10 test and workload comparisons. The interrupted
+    compact-proof run supports observations through the third round.}
+    \label{fig:non-iid-results-flow}
+\end{figure}
+
+\subsection{Model Performance}
+
+Figure~\ref{fig:non-iid-validation-curves} shows validation accuracy
+from initialisation through round 10. Both arms had the same
+round-zero accuracy of \(11.14\%\) and matched in round 1, when
+prototype collection had begun but classifier calibration had yet to
+be applied. Their trajectories diverged from round 2.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/non-iid-validation-curves.pdf}
+    \caption{Validation accuracy for the baseline and calibrated
+    conditions. Both panels use the same percentage scale. Round 0 is
+    the initial model and calibration begins in round 2.}
+    \label{fig:non-iid-validation-curves}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \caption{Final model performance after 10 completed rounds.
+    Accuracy is expressed as a percentage.}
+    \label{tab:non-iid-pilot-performance}
+    \begin{tabular}{llrrr}
+        \hline
+        \(\alpha\) & Condition & Validation acc. & Test acc. & Test macro-\(F_1\) \\
+        \hline
+        0.1 & Baseline   & \(21.08\%\) & \(21.90\%\) & 0.168 \\
+        0.1 & Calibrated & \(21.14\%\) & \(21.40\%\) & 0.162 \\
+        1.0 & Baseline   & \(25.80\%\) & \(26.04\%\) & 0.217 \\
+        1.0 & Calibrated & \(26.18\%\) & \(27.67\%\) & 0.243 \\
+        \hline
+    \end{tabular}
+\end{table}
+
+Under stronger skew, the calibrated arm led slightly in rounds 2 and
+3, while the baseline led from rounds 4 to 9. Final validation
+accuracy was nearly identical, with a difference of \(+0.06\)
+percentage points for calibration. Final test accuracy was \(0.50\)
+percentage points lower. Under milder skew, the calibrated condition
+finished \(0.38\) percentage points higher in validation accuracy and
+\(1.63\) percentage points higher in test accuracy. Test
+macro-\(F_1\) also increased under milder skew. These outcomes show
+that the direction of the observed accuracy effect varied between the
+two partitions used in the pilot.
+
+\subsection{Audit Frequency and Proof Workload}
+
+An audit is a request to verify a selected client in a particular
+round. The baseline produced one image-training proof per audited
+client. In the calibrated condition, every audit in this pilot
+occurred after calibration had started, so each request produced one
+image proof and one calibration proof. Thus, audit count and proof
+count represent different quantities.
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \caption{Audit and proof workload aggregated over 10 rounds.
+    Native proving time is the sum recorded for individual proofs.}
+    \label{tab:non-iid-pilot-workload}
+    \begin{tabular}{llrrrr}
+        \hline
+        \(\alpha\) & Condition & Audits & Proofs
+          & Proving (min) & Max. streak \\
+        \hline
+        0.1 & Baseline   & 36 & 36 & 130.05 & 7 \\
+        0.1 & Calibrated & 29 & 58 & 158.39 & 6 \\
+        1.0 & Baseline   & 25 & 25 &  85.26 & 6 \\
+        1.0 & Calibrated & 28 & 56 & 116.73 & 5 \\
+        \hline
+    \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/non-iid-audit-workload.pdf}
+    \caption{Audit requests, proof counts and native proving time over
+    the completed pilot. The stacks separate image and calibration
+    proofs. An audit in the calibrated condition produced both proof
+    types.}
+    \label{fig:non-iid-audit-workload}
+\end{figure}
+
+\paragraph{Stronger skew (\(\alpha=0.1\)).}
+Calibration reduced audit requests from 36 to 29, a reduction of
+\(19.4\%\). The fraction of client-rounds requiring an audit fell
+from \(45.00\%\) to \(36.25\%\). Client 5 was audited in seven
+rounds in the baseline and three in the calibrated condition. Across
+clients, the longest uninterrupted audit streak fell from seven to
+six rounds. Despite fewer requests, the calibrated condition produced
+58 proofs and used \(21.8\%\) more native proving time. Calibration
+therefore reduced how often clients were selected in this partition,
+while increasing total proving work under the separate-proof design.
+
+\paragraph{Milder skew (\(\alpha=1.0\)).}
+Audit requests rose from 25 to 28, and the audited share of
+client-rounds rose from \(31.25\%\) to \(35.00\%\). The longest streak
+fell from six to five rounds, although individual clients experienced
+different changes. For example, Client 5 went from two audits to five.
+The calibrated condition produced 56 proofs and used \(36.9\%\) more
+native proving time than the baseline. The improvement in final test
+accuracy in this setting came with higher total proof workload.
+
+All 175 generated proofs in the completed pilot passed verification.
+Because all clients were honest, the observed requests measure
+verification burden on honest clients. The acceptance records show the
+verification path operating on these sampled computations. Estimating
+free-rider detection requires runs with malicious clients. Likewise,
+the effect of verification history requires a separate comparison in
+which the reputation mechanism is enabled.
+
+\subsection{Observation from the Interrupted Compact-Proof Run}
+
+The subsequent compact-proof run at \(\alpha=0.1\) stopped after three
+completed rounds in each condition. At the last common round the
+baseline validation accuracy was \(13.16\%\), while the calibrated
+condition reached \(13.46\%\). Neither condition reached the threshold
+for requesting proofs during those three rounds. The saved records
+therefore provide an early learning comparison for this run. The
+compact circuit's proving cost and final test performance could not be
+measured from these rounds.
+
+\subsection{Interpretation}
+
+The pilot illustrates why different aspects of proof burden must be
+reported separately. Under stronger skew, calibration was associated
+with fewer audits for honest clients, but the added calibration proof
+increased total proving time. In the milder-skew partition, both the
+audit count and proving time increased. With one seed and ten rounds
+per condition, these observations are preliminary. They motivate
+tracking individual audit histories, measuring both proof frequency
+and proving cost, and evaluating reputation under matched training
+conditions.

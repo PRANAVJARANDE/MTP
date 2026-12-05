@@ -1,0 +1,429 @@
+\setchapterheader{CHAPTER 3. IMPLEMENTATION AND OBSERVATION}
+\refstepcounter{section}
+\section*{Chapter 3\\ \\Implementation and Observation}
+\thispagestyle{chapterstart}
+\phantomsection
+\label{chap:method}
+\addcontentsline{toc}{section}{3 Implementation and Observation}
+
+\emph{This chapter presents the implemented procedure for verifiable
+federated learning. It explains how clients train and calibrate their
+models, how the server assigns proof requests, and how verified training
+rounds produce the next global model.}
+
+\subsection{Overview of the Base Framework}
+\noindent The methodology of this thesis starts from zkVFL~\cite{liu2026zkvfl}, which is taken as the base framework. Its central idea is simple: instead of trying to infer from the shape of an update whether a client trained, the server asks a small, carefully chosen set of clients in each round to \emph{prove} that they did. Two design choices keep this affordable on weak devices. The first decides \emph{whom} to ask, through anomaly-aware client sampling. The second decides \emph{how much} must be proved, through a protocol called ReMPoT (Recursive Multi-sample Proof of Training) that proves only the most important layers and only a few samples, and folds the per-sample proofs into one. Fig.~\ref{fig:zkvfl} summarises one round.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=1.0cm, text width=2.9cm, fill=#1},
+  box/.default=white,
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box=gray!12] (b1) at (0,0) {\textbf{1. Broadcast}\\ global model $\theta^t$};
+\node[box=blue!8] (b2) at (4,0) {\textbf{2. Local step}\\ honest: train\\ free-rider: forge};
+\node[box=yellow!20] (b3) at (8,0) {\textbf{3. Sample}\\ clients, layers,\\ data samples};
+\node[box=orange!15] (b4) at (12,0) {\textbf{4. Prove}\\ ReMPoT proof\\ from sampled clients};
+\node[box=red!10] (b5) at (12,-2.4) {\textbf{5. Verify}\\ accept / reject};
+\node[box=green!10] (b6) at (8,-2.4) {\textbf{6. Recalibrate}\\ pass: lower $P_i$\\ fail: verify again};
+\node[box=violet!10] (b7) at (4,-2.4) {\textbf{7. Aggregate}\\ updates of\\ honest clients};
+\draw[arr] (b1) -- (b2); \draw[arr] (b2) -- (b3); \draw[arr] (b3) -- (b4); \draw[arr] (b4) -- (b5);
+\draw[arr] (b5) -- (b6); \draw[arr] (b6) -- (b7);
+\draw[arr] (b7.west) -| node[pos=0.75, left]{\scriptsize next round} (b1.south);
+\end{tikzpicture}}
+\caption{One communication round of the base zkVFL framework (drawn from the description in~\cite{liu2026zkvfl})}
+\label{fig:zkvfl}
+\end{figure}
+
+
+\subsection{Efficient Proof of Local Training: ReMPoT}\label{sec:rempot}
+\noindent A sampled client must convince the server that it ran the agreed training procedure on its own data. Proving a full training step of a deep network directly is out of reach for small devices: the base paper notes that generating training proofs for VGG-11 with a batch of 16 has been reported to need about 466\,GB of memory, and that an earlier verifiable FL system needed 30--40 times the training time to verify~\cite{liu2026zkvfl}. ReMPoT reduces this cost in two ways.
+
+\subsubsection{Pruning-based layer selection}
+\noindent Not every layer changes equally in a round, an observation also used in model pruning. After each round the server measures how much of the total gradient norm each layer $l$ carries,
+\begin{equation}
+I_l=\frac{\lVert G_l\rVert_2}{\sum_{k=1}^{L}\lVert G_k\rVert_2},
+\label{eq:layer}
+\end{equation}
+\noindent where $G_l$ is the gradient matrix of layer $l$ and $L$ the number of layers. Only layers with $I_l>\delta$ enter the proof. A larger threshold $\delta$ leaves fewer layers to prove, which lowers memory and time at the price of covering less of the model.
+
+\subsubsection{Recursive multi-sample proofs}
+\noindent Proving a whole mini-batch in one statement makes memory grow with the batch size. ReMPoT instead proves one sample at a time on the selected layers and repeatedly combines two proofs into one until a single root proof remains (Fig.~\ref{fig:fold}). The construction rests on two cryptographic tools: a \emph{polynomial commitment}, which binds the client to its private data without revealing it, and a \emph{recursive zero-knowledge argument} based on folding~\cite{kothapalli2022nova}, which merges many proofs into one compact proof.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small, n/.style={draw, rounded corners=2pt, minimum width=1.2cm, minimum height=0.7cm, fill=blue!6}, r/.style={draw, rounded corners=2pt, minimum width=1.4cm, minimum height=0.7cm, fill=orange!15}, arr/.style={-{Stealth[length=2mm]}}]
+\foreach \i/\x in {1/0,2/2,3/4,4/6} { \node[n] (s\i) at (\x,0) {sample $x_\i$}; \node[n, fill=green!8] (p\i) at (\x,-1.3) {$\pi_\i$}; \draw[arr] (s\i) -- (p\i); }
+\node[r] (p12) at (1,-2.7) {$\pi_{1,2}$}; \node[r] (p34) at (5,-2.7) {$\pi_{3,4}$};
+\node[r, fill=red!12] (root) at (3,-4.0) {root proof $\pi$};
+\draw[arr] (p1) -- (p12); \draw[arr] (p2) -- (p12); \draw[arr] (p3) -- (p34); \draw[arr] (p4) -- (p34);
+\draw[arr] (p12) -- node[left]{\scriptsize fold} (root); \draw[arr] (p34) -- node[right]{\scriptsize fold} (root);
+\node[align=left, font=\scriptsize] at (9.3,-1.3) {each proof covers only\\ layers with $I_l>\delta$};
+\end{tikzpicture}
+\caption{Recursive folding of per-sample proofs into a single root proof (redrawn after~\cite{liu2026zkvfl})}
+\label{fig:fold}
+\end{figure}
+
+\subsubsection{Protocol algorithms}
+\noindent With private training data $x$ and public parameters $pp$, ReMPoT consists of five algorithms:
+\begin{enumerate}
+\item \textbf{KeyGen}$(pp)\rightarrow(pk,vk)$: produces a proving key for clients and a verification key for the server.
+\item \textbf{Commit}$(x,r,pp)\rightarrow c$: the client commits to its data using randomness $r$, so that it cannot later change what it trained on.
+\item \textbf{Fold}$(c_1,w_1,c_2,w_2,pp)\rightarrow(c,w)$: two commitment--witness pairs are merged into one pair that represents both, so later proofs remain valid for both.
+\item \textbf{Prove}$(pk,c,w)\rightarrow\pi$: the client produces a succinct proof for the selected layers and samples.
+\item \textbf{Verify}$(vk,S_{cmt},\pi)\rightarrow\{0,1\}$: the server checks the proof against the set of commitments and accepts (1) or rejects (0).
+\end{enumerate}
+\noindent Because only one sample is held in the prover at a time, memory grows with a single step rather than with the batch, which is what allows proofs on clients with 8\,GB of RAM.
+
+
+\subsection{Design Principle and Notation}\label{sec:method-evaluation-strategy}
+
+The method addresses a problem that arises when anomaly scores are used to
+select clients for zero-knowledge proof (ZKP) verification. An honest
+client with non-IID data may submit an update that differs substantially
+from those of other clients. If update deviation alone drives selection,
+the client can be repeatedly asked to generate proofs for legitimate
+training. The implemented method addresses this problem at two points.
+Classifier calibration reduces the influence of local class imbalance on
+the final classifier. Verification history changes the priority of future
+proof requests after the client has successfully proved sampled work.
+The proof itself provides evidence about the computation selected for
+audit, following the sampled verification approach of
+zkVFL~\cite{liu2026zkvfl}.
+
+Let \(\mathcal I_t\) denote the participating clients in round \(t\), with
+client \(i\) holding local data \(\mathcal D_i\) of size \(n_i\). The
+current global model is \(\theta^t\). Let
+\(\theta_{i,\mathrm{img}}^t\) be the model immediately after local image
+training and \(\theta_i^t\) be the final local model submitted for scoring
+and aggregation. The server also holds the previous round's class
+statistics \(\mathcal S^{t-1}\), the smoothed anomaly scores, and the
+per-client verification multipliers. Class statistics affect local
+calibration. Verification multipliers affect audit selection. Local
+sample counts determine the contribution of each submitted model to
+aggregation.
+
+\subsection{Local Training and Commitment}\label{sec:method-base}
+
+At the beginning of round \(t\), each client receives \(\theta^t\) and
+starts from these parameters. Its assigned schedule visits each
+registered local example once per epoch. For image \(x\) with class \(y\),
+the training loss is
+\begin{equation}
+    \ell_{\mathrm{img}}(\theta;x,y)
+      = \frac12 \bigl\| f_\theta(x)-e_y\bigr\|_2^2,
+\end{equation}
+where \(e_y\) is the one-hot target. Local stochastic gradient descent
+applies this objective to the full model and produces
+\(\theta_{i,\mathrm{img}}^t\). The training path and proof circuit use the
+same fixed-point arithmetic so that the before and after states of a
+sampled update can be checked against the same rule.
+
+Each client registers commitments to its preprocessed examples and
+labels. For a training stage with \(L_i\) steps, it commits to the
+sequence of model states from the initial checkpoint at step \(0\)
+through the final checkpoint at step \(L_i\). In the image stage those
+boundaries correspond to \(\theta^t\) and
+\(\theta_{i,\mathrm{img}}^t\). The server receives the commitment
+records before it issues challenges. The client retains its examples
+and commitment openings for building witnesses.
+
+\subsection{Classifier Calibration for Non-IID Data}
+\label{sec:method-calibration-experiment}
+
+\subsubsection{Extracting and Combining Class Prototypes}
+
+The implementation follows the calibration idea from
+RoFLCCA~\cite{qiao2025roflcca}. Write the model as
+\(f_\theta(x)=Wh_\phi(x)+b\), where \(h_\phi\) is the feature extractor
+and \(W,b\) are the parameters of the final classifier, \texttt{fc3}.
+After image training, client \(i\) uses its updated feature extractor
+\(h_{\phi_{i,\mathrm{img}}^t}\) to compute a prototype for each class
+present in its local data. With
+\(\mathcal D_{i,c}=\{(x,y)\in\mathcal D_i:y=c\}\), the prototype is
+\begin{equation}
+    p_{i,c}^{t}
+      = \frac{1}{|\mathcal D_{i,c}|}
+        \sum_{(x,y)\in\mathcal D_{i,c}}
+        h_{\phi_{i,\mathrm{img}}^t}(x).
+    \label{eq:method-prototype}
+\end{equation}
+The feature extractor gives a 16-dimensional vector for each input.
+The client converts the fixed-point coordinates to real values before
+averaging and reports one vector for each locally observed class.
+
+Let \(\mathcal I_c^t\) be the set of clients that supplied a prototype
+for class \(c\) and let \(M_c^t=|\mathcal I_c^t|\). The server forms
+class statistics from the submitted prototypes:
+\begin{align}
+    \mu_c^t &=
+        \frac{1}{M_c^t}\sum_{i\in\mathcal I_c^t}p_{i,c}^t,\\
+    v_c^t &=
+        \frac{1}{M_c^t}\sum_{i\in\mathcal I_c^t}
+            \bigl(p_{i,c}^t-\mu_c^t\bigr)^{\odot 2}.
+    \label{eq:method-prototype-variance}
+\end{align}
+Here \({}^{\odot 2}\) denotes coordinate-wise squaring. The contributors
+to a class have equal weight when computing its statistics. The
+variance is the spread of the client prototypes around their mean.
+A single contributor gives zero variance, and classes with no
+contributors are omitted.
+
+\subsubsection{Generating Balanced Features}
+
+Calibration in round \(t\) uses \(\mathcal S^{t-1}\), the statistics
+from the preceding round. For each available class \(c\), the client
+draws the same number \(J\) of synthetic vectors. Each vector uses
+the diagonal Gaussian
+\begin{equation}
+    z_{i,c,j}^t
+      = \mu_c^{t-1}
+         + \sqrt{v_c^{t-1}}\odot\epsilon_{i,c,j}^t,
+    \qquad
+    \epsilon_{i,c,j}^t\sim\mathcal N(0,I_{16}),
+    \qquad j=1,\ldots,J .
+    \label{eq:method-gaussian-draw}
+\end{equation}
+The square root and multiplication are coordinate-wise. This gives
+each available class equal representation in the synthetic set,
+regardless of its frequency in the client's real data. The client
+scales each feature coordinate by \(Q=2^{16}\), rounds to the nearest
+integer with ties to even, and clips the result to
+\([-2^{22},\,2^{22}-1]\). Calibration can begin once statistics are
+available. In the first round the client performs image training and
+collects the prototypes that will supply those statistics.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{figures/non-iid-client-server-calibration.png}
+    \caption{Client--server workflow for classifier calibration under non-IID data.
+    The server pools class prototypes, and clients use the resulting statistics
+    to generate balanced synthetic features for calibrating the final classifier
+    in the next round.}
+    \label{fig:non-iid-calibration}
+\end{figure}
+
+\subsubsection{Calibrating the Final Classifier}
+
+The client starts calibration from the parameters of
+\(\theta_{i,\mathrm{img}}^t\). It holds the feature extractor fixed and
+updates the classifier with one stochastic gradient step per scheduled
+synthetic pair. For feature vector \(z\) and class \(c\),
+\begin{align}
+    a &= Wz+b, & r &= a-e_c,\\
+    \ell_{\mathrm{cal}}(W,b;z,c) &= \tfrac12\|r\|_2^2,\\
+    \nabla_W\ell_{\mathrm{cal}} &= rz^\top,
+        & \nabla_b\ell_{\mathrm{cal}} &= r .
+    \label{eq:method-calibration-gradient}
+\end{align}
+The weight gradient \(rz^\top\) updates the ten class rows of the
+classifier, and the bias gradient updates the corresponding ten biases.
+Since each available class contributes the same number of synthetic
+vectors, classes with few or no local examples can receive equal
+representation in the calibration stage when their statistics are
+available.
+
+Using hats for fixed-point integers and defining
+\(\operatorname{clip}_Q(u)=\max(-Q,\min(Q,u))\), the implemented
+classifier step is
+\begin{align}
+    \widehat r
+      &= \left\lfloor \frac{\widehat W\widehat z}{Q}\right\rfloor
+         + \widehat b-Qe_c,\\
+    \widehat g_W
+      &= \operatorname{clip}_Q\!\left(
+              \left\lfloor\frac{\widehat r\widehat z^\top}{Q}\right\rfloor
+             \right),
+      & \widehat g_b &= \operatorname{clip}_Q(\widehat r),\\
+    D(u)
+      &= \operatorname{sgn}(u)
+         \left\lfloor\frac{|u|+64}{128}\right\rfloor,\\
+    \widehat W^+
+      &= \widehat W-D(\widehat g_W),
+      & \widehat b^+ &= \widehat b-D(\widehat g_b).
+    \label{eq:method-fixedpoint-calibration}
+\end{align}
+Flooring, clipping and \(D\) are applied coordinate-wise where
+appropriate. \(D\) applies a learning rate of \(1/128\) and rounds to
+the nearest integer, with ties away from zero. The resulting
+\(\theta_i^t\) combines the image-trained feature extractor and the
+calibrated classifier. When calibration is skipped,
+\(\theta_i^t=\theta_{i,\mathrm{img}}^t\). For a calibrated submission,
+the client also commits to the calibration samples and checkpoints.
+The calibration trace begins at the final image-training checkpoint.
+
+\subsection{Anomaly Scoring and Reputation-Based Selection}
+\label{sec:method-reputation}
+
+\subsubsection{Measuring Update Deviation}
+
+The server computes the submitted update and the sample-weighted mean
+update as
+\begin{equation}
+    \Delta_i^t = \theta_i^t-\theta^t,\qquad
+    \overline\Delta^t
+      = \frac{\sum_{i\in\mathcal I_t}n_i\Delta_i^t}
+             {\sum_{i\in\mathcal I_t}n_i}.
+\end{equation}
+The anomaly score combines Euclidean distance from the mean update
+and disagreement with its direction. With smoothing coefficient
+\(\beta\) and numerical floor \(\varepsilon=10^{-12}\), the server
+calculates
+\begin{align}
+    d_i^t &= \|\Delta_i^t-\overline\Delta^t\|_2,\\
+    a_i^t &=
+      \frac{d_i^t}{\max(\max_{j\in\mathcal I_t}d_j^t,\varepsilon)}
+      + \frac{1-\cos(\Delta_i^t,\overline\Delta^t)}{2},\\
+    A_i^t &= \beta A_i^{t-1}+(1-\beta)a_i^t.
+    \label{eq:method-anomaly}
+\end{align}
+The implementation sets the cosine to \(1\) when the product of the
+two norms is at most \(\varepsilon\). The smoothed score tracks
+recent update behaviour. A high value explains why an update is a
+candidate for verification, while a valid proof provides evidence
+about the sampled computation.
+
+\subsubsection{Updating and Applying Verification History}
+
+Each client starts with a verification multiplier \(m_i^1=1\).
+After a successful proof request, the selector reduces the
+multiplier available for subsequent rounds. If the client has no
+successful audit in the current round, it retains its multiplier:
+\begin{equation}
+    m_i^{t+1} =
+    \begin{cases}
+      \max(\varepsilon,\rho m_i^t), & \text{after successful verification},\\
+      m_i^t, & \text{otherwise},
+    \end{cases}
+    \qquad 0<\rho\leq 1 .
+    \label{eq:method-history}
+\end{equation}
+The selector supports flagging a failed client for a follow-up audit
+and clearing the flag after a successful check. In the implemented
+round runners, a failed requested verification stops the round before
+the new global model is accepted.
+
+The weighted sampler starts with a uniform draw in the first round.
+For later rounds it gives each participating client the weight
+\begin{equation}
+    w_i^t =
+      m_i^t\,
+      \max\!\left(
+        \frac{A_i^t}{\max(\max_{j\in\mathcal I_t} A_j^t,\varepsilon)},
+        \varepsilon
+      \right).
+    \label{eq:method-audit-weight}
+\end{equation}
+Flagged participants are included first. The remaining clients
+are drawn without replacement, with probability proportional to the
+remaining weights at each draw. The positive numerical floor keeps
+clients eligible for future audits. For two clients with the same
+anomaly score, successful audits can give one client a lower draw
+weight when \(\rho<1\). This allows an honest client with
+persistently different updates to earn a lower audit priority through
+verified training.
+
+The implementation also offers a threshold selector. Under its
+above-threshold rule, a client is requested to prove when its priority
+reaches a configured threshold \(\tau\). The priority is \(A_i^t\)
+when history is disabled and \(m_i^t A_i^t\) when history is enabled.
+The selector also supports the reverse threshold direction. These
+rules control proof requests. The aggregation step continues to weight
+updates by local data size.
+
+\subsection{Proof Generation and Server Verification}
+\label{sec:method-proof-benchmarks}
+
+\subsubsection{Selecting the Computation to Verify}
+
+After clients commit to their training states and the server selects
+which clients to audit, it chooses distinct local sample identifiers.
+When a sample appears more than once in the training schedule, one
+occurrence is selected for the challenge. For image training, the
+server also chooses a set of layers from the reported importance
+values. If \(g_{i,s,\ell}\) is the clipped gradient vector for layer
+\(\ell\) at step \(s\), including its weights and biases, the layer
+importance is
+\begin{equation}
+    I_{i,\ell}
+      = \frac{\bigl\|\sum_s g_{i,s,\ell}\bigr\|_2}
+             {\sum_j\bigl\|\sum_s g_{i,s,j}\bigr\|_2}.
+\end{equation}
+When the denominator is zero, all layer importance scores are set to
+zero. Layers above the configured threshold are audited, with the
+highest-ranked layer used as a fallback. The calibration challenge
+selects \texttt{fc3}, the layer updated by calibration.
+
+\subsubsection{Constructing and Checking the Proof Statement}
+
+The server builds the expected statement from its challenge and the
+previously submitted records. The statement binds the client and
+round, circuit profile, nonce, audited samples and layers, and
+commitments to the relevant checkpoints. At the boundaries of the
+image stage, the server checks the starting and submitted local
+parameters against their checkpoint commitments. In the calibration
+stage, the starting parameters are the client's image-trained
+parameters and the final parameters are its calibrated submission.
+
+The client builds a private witness for each challenged step. It
+contains the relevant example and label, the before and after model
+states, and the corresponding commitment openings. The circuit
+enforces that the openings match the commitment records and that the
+checked parameters follow the prescribed fixed-point update. Nova
+folds the sampled relations within an audit, and the prototype uses
+Spartan compression to produce the proof that the server verifies.
+When both image training and calibration are audited, the two stages
+have separate statements and share the same intermediate parameter
+vector at their boundary.
+
+The proof provides evidence for the selected steps and checked layers.
+The claimed provenance of the class statistics, the Gaussian draws,
+and the correctness of the server's aggregation are outside that
+proof relation.
+
+\subsection{Aggregation and Round Completion}
+\label{sec:method-aggregation}
+
+Once the requested checks pass, the server applies the verification
+outcomes to the audit state and aggregates the submitted model
+parameters using FedAvg~\cite{mcmahan2017fedavg}. With
+\(\widehat\theta_i^t\) denoting a fixed-point local model, the
+component-wise update is
+\begin{equation}
+    \widehat\theta^{t+1}
+      =
+      \left\lfloor
+        \frac{\sum_{i\in\mathcal I_t} n_i\,\widehat\theta_i^t}
+             {\sum_{i\in\mathcal I_t} n_i}
+      \right\rfloor .
+    \label{eq:method-fedavg}
+\end{equation}
+Here \(n_i\) counts real local examples. Synthetic samples influence
+the submitted classifier through calibration. The server separately
+pools current-round prototypes to form \(\mathcal S^t\), which is
+available to clients in round \(t+1\).
+
+\subsubsection{Complete Round Procedure}
+
+\begin{enumerate}
+    \item Distribute the current global model and any class statistics
+    produced in the preceding round.
+    \item Train each local model on its real examples, commit the image
+    training trace, and extract current-round prototypes when
+    calibration is enabled.
+    \item Use the available class statistics to generate balanced
+    synthetic features, update the final classifier, and commit the
+    calibration trace. Submit the final model and relevant
+    commitment records.
+    \item Compute update anomalies and apply the audit selection rule,
+    including verification history when enabled. Issue challenges for
+    the selected clients, samples, and layers.
+    \item Verify the requested image and calibration proofs. Stop the
+    round if a requested proof fails. Apply successful verification
+    outcomes to the audit state.
+    \item Aggregate the final client models and pool any current-round
+    prototypes. Carry the new global model, class statistics, and
+    verification state into the next round.
+\end{enumerate}

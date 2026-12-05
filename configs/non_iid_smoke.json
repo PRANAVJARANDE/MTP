@@ -1,0 +1,15 @@
+{
+  "seed": 7,
+  "num_clients": 8,
+  "num_rounds": 2,
+  "train_samples": 410,
+  "validation_samples": 10,
+  "test_samples": 20,
+  "dirichlet_alpha": 0.5,
+  "proof_threshold": 2.0,
+  "synthetic_samples_per_class": 4,
+  "evaluation_interval": 1,
+  "report_interval": 1,
+  "output_dir": "outputs/non_iid_comparison/smoke",
+  "export_excel": true
+}
