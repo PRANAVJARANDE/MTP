@@ -9,6 +9,7 @@ class AnomalyTracker:
     num_clients: int
     decay: float
     scores: dict[int, float] = field(default_factory=dict)
+    initialize_from_first_update: bool = False
 
     def __post_init__(self) -> None:
         for client_id in range(self.num_clients):
@@ -42,7 +43,9 @@ class AnomalyTracker:
 
         for client_id, raw_score in raw_scores.items():
             old_score = self.scores.get(client_id, 1e-6)
-            self.scores[client_id] = float(self.decay * old_score + (1.0 - self.decay) * raw_score)
+            self.scores[client_id] = float(raw_score if self.initialize_from_first_update
+                                         else self.decay * old_score + (1.0 - self.decay) * raw_score)
+        self.initialize_from_first_update = False
 
         return dict(self.scores)
 

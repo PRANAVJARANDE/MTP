@@ -37,7 +37,6 @@ type VK = nova_snark::nova::VerifierKey<E1, E2, TrainingCircuit, S1, S2>;
 
 const BOUND: i128 = 1 << 24;
 const Q: i128 = 65536;
-const LEARNING_DENOMINATOR: i128 = 128;
 
 fn signed(x: i128) -> F {
     if x < 0 {
@@ -834,6 +833,9 @@ fn execute(
     cache: &mut HashMap<(usize, [bool; 11]), Keys>,
     training_store: &mut HashMap<u64, TrainingData>,
 ) -> Result<serde_json::Value, String> {
+    if LEARNING_ONLY && req.op != "info" && req.op != "commit_batch" && req.training.is_none() {
+        return Err("proof operations are disabled in the learning-only worker".into());
+    }
     if req.op.ends_with("_joint") {
         if PROFILE != JOINT_PROFILE { return Err("joint requests require the joint circuit profile".into()); }
         return execute_joint(req);
@@ -846,7 +848,7 @@ fn execute(
     }
     if req.op == "info" {
         return Ok(
-            serde_json::json!({"input_shape":[3,32,32],"classes":10,"parameters":1166,"layers":["conv1","conv2","conv3","conv4","conv5","conv6","conv7","conv8","fc1","fc2","fc3"],"max_requests":8,"profile":PROFILE,"nova_version":"0.76.0","curve":"pallas-vesta","commitment":"Poseidon","polynomial_commitment":"IPA","proof_system":"Nova+Spartan compressed zero knowledge"}),
+            serde_json::json!({"input_shape":[3,32,32],"classes":10,"parameters":1166,"layers":["conv1","conv2","conv3","conv4","conv5","conv6","conv7","conv8","fc1","fc2","fc3"],"max_requests":8,"profile":PROFILE,"learning_denominator":LEARNING_DENOMINATOR,"bounded_learning":BOUNDED_LEARNING,"activation_cap_real":if BOUNDED_LEARNING {64} else {0},"parameter_cap_real":if BOUNDED_LEARNING {8} else {0},"proofs_disabled":LEARNING_ONLY,"nova_version":"0.76.0","curve":"pallas-vesta","commitment":"Poseidon","polynomial_commitment":"IPA","proof_system":if LEARNING_ONLY {"disabled (learning-only)"} else {"Nova+Spartan compressed zero knowledge"}}),
         );
     }
     if req.op == "commit_batch" {

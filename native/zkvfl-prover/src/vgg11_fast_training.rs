@@ -1,6 +1,9 @@
 // Exact integer execution for large experiments. Audits independently constrain
 // these updates using the existing training circuits and committed checkpoints.
 use rayon::prelude::*;
+#[derive(Clone, Default, Serialize)]
+struct FastTelemetry { layer_peak_fixed: [i64;11], activation_clips: u64, parameter_projections: u64 }
+thread_local! { static FAST_TELEMETRY: std::cell::RefCell<FastTelemetry> = std::cell::RefCell::new(FastTelemetry::default()); }
 #[derive(Default, Deserialize)]
 struct TrainingRequest {
     client_id: u64,
@@ -25,9 +28,12 @@ struct FastLayer {
     nin: usize, nout: usize, h: usize, start: usize, conv: bool,
 }
 
-fn floor_q(value: i128, divisor: i128) -> i64 {
-    value.div_euclid(divisor) as i64
+fn floor_q(value: i128, divisor: i128) -> Result<i64, String> {
+    i64::try_from(value.div_euclid(divisor)).map_err(|_| "fixed-point quotient exceeds i64 storage".into())
 }
+
+fn fast_limit() -> i64 { if BOUNDED_LEARNING { 1i64 << 32 } else { BOUND as i64 } }
+fn fast_parameter_limit() -> i64 { if BOUNDED_LEARNING { 8 * Q as i64 } else { BOUND as i64 - 1 } }
 
 fn fast_forward(params: &[i64], image: &[i32]) -> Result<(Vec<i64>, Vec<FastLayer>), String> {
     let mut input: Vec<i64> = image.iter().map(|v| *v as i64).collect();
@@ -54,13 +60,19 @@ fn fast_forward(params: &[i64], image: &[i32]) -> Result<(Vec<i64>, Vec<FastLaye
                 } else {
                     for ic in 0..nin { sum += params[start + oc*fan + ic] as i128 * input[ic] as i128; }
                 }
-                pre[oc*spatial + pos] = floor_q(sum, Q) + params[bias + oc];
-                if pre[oc*spatial + pos] < -(BOUND as i64) || pre[oc*spatial + pos] >= BOUND as i64 {
-                    return Err("forward activation exceeds circuit range".into());
+                pre[oc*spatial + pos] = floor_q(sum, Q)?.checked_add(params[bias + oc]).ok_or("activation addition exceeds i64")?;
+                if pre[oc*spatial + pos] < -fast_limit() || pre[oc*spatial + pos] >= fast_limit() {
+                    return Err(format!("forward activation exceeds range: layer={} channel={} position={} value={} limit={}", layer+1,oc,pos,pre[oc*spatial+pos],fast_limit()));
                 }
             }
         }
         let mut output: Vec<i64> = pre.iter().map(|v| if layer == 10 || *v > 0 { *v } else { v.div_euclid(8) }).collect();
+        if BOUNDED_LEARNING {
+            let peak=pre.iter().map(|v|v.abs()).max().unwrap_or(0);
+            let mut clips=0;
+            if layer != 10 { for value in &mut output { let old=*value; *value=(*value).clamp(-64*Q as i64,64*Q as i64); if old!=*value {clips+=1;} } }
+            FAST_TELEMETRY.with(|t| {let mut t=t.borrow_mut();t.layer_peak_fixed[layer]=t.layer_peak_fixed[layer].max(peak);t.activation_clips+=clips;});
+        }
         let mut routes = Vec::new();
         let old_h = h;
         if [0,1,3,5,7].contains(&layer) {
@@ -85,18 +97,19 @@ fn fast_gradient(params: &[i64], image: &[i32], label: usize) -> Result<Vec<i64>
     if PROFILE == "cifar10-vgg11-calibration-q65536-v1" || PROFILE == "cifar10-vgg11-calibration-compact-q65536-v1" {
         for class in 0..10 {
             let sum: i128 = (0..16).map(|i| params[996 + class*16 + i] as i128 * image[i] as i128).sum();
-            let output = floor_q(sum, Q) + params[1156 + class];
-            if output < -(BOUND as i64) || output >= BOUND as i64 {
+            let output = floor_q(sum, Q)? + params[1156 + class];
+            if output < -fast_limit() || output >= fast_limit() {
                 return Err("classifier output exceeds circuit range".into());
             }
             let error = output - if class == label { Q as i64 } else { 0 };
-            for i in 0..16 { gradient[996 + class*16 + i] = floor_q(error as i128 * image[i] as i128, Q); }
+            for i in 0..16 { gradient[996 + class*16 + i] = floor_q(error as i128 * image[i] as i128, Q)?; }
             gradient[1156 + class] = error;
         }
     } else {
         let (mut upstream, caches) = fast_forward(params, image)?;
         upstream[label] -= Q as i64;
         for layer in (0..11).rev() {
+            if BOUNDED_LEARNING { for value in &mut upstream { *value=(*value).clamp(-64*Q as i64,64*Q as i64); } }
             let l = &caches[layer];
             let spatial = if l.conv { l.h * l.h } else { 1 };
             let fan = l.nin * if l.conv { 9 } else { 1 };
@@ -107,9 +120,11 @@ fn fast_gradient(params: &[i64], image: &[i32], label: usize) -> Result<Vec<i64>
                 upstream = routed;
             }
             let dz: Vec<i64> = upstream.iter().zip(&l.pre).map(|(g, pre)| {
+                let activated = if *pre > 0 { *pre } else { pre.div_euclid(8) };
+                if BOUNDED_LEARNING && layer != 10 && (activated <= -64*Q as i64 || activated >= 64*Q as i64) { return 0; }
                 if layer == 10 || *pre > 0 { *g } else if *pre < 0 { g.div_euclid(8) } else { 0 }
             }).collect();
-            if dz.iter().any(|value| *value < -(BOUND as i64) || *value >= BOUND as i64) {
+            if dz.iter().any(|value| *value < -fast_limit() || *value >= fast_limit()) {
                 return Err("activation gradient exceeds circuit range".into());
             }
             let mut input_gradient = vec![0i128; l.input.len()];
@@ -132,15 +147,15 @@ fn fast_gradient(params: &[i64], image: &[i32], label: usize) -> Result<Vec<i64>
                                 sum += g * l.input[input_index] as i128;
                                 if layer > 0 { input_gradient[input_index] += g * params[weight_index] as i128; }
                             }
-                            gradient[weight_index] = floor_q(sum, Q);
+                            gradient[weight_index] = floor_q(sum, Q)?;
                         }
                     }
                 }
             }
-            upstream = input_gradient.iter().map(|v| floor_q(*v, Q)).collect();
+            upstream = input_gradient.iter().map(|v| floor_q(*v, Q)).collect::<Result<Vec<_>,String>>()?;
         }
     }
-    if gradient.iter().any(|value| *value < -(BOUND as i64) || *value >= BOUND as i64) {
+    if !BOUNDED_LEARNING && gradient.iter().any(|value| *value < -(BOUND as i64) || *value >= BOUND as i64) {
         return Err("raw parameter gradient exceeds circuit range".into());
     }
     for value in &mut gradient { *value = (*value).clamp(-(Q as i64), Q as i64); }
@@ -152,12 +167,14 @@ fn fast_step(params: &mut [i64], image: &[i32], label: usize) -> Result<Vec<i64>
     for (value, g) in params.iter_mut().zip(&gradient) {
         let magnitude = (g.abs() + LEARNING_DENOMINATOR as i64 / 2) / LEARNING_DENOMINATOR as i64;
         *value -= g.signum() * magnitude;
+        if BOUNDED_LEARNING { let old=*value; *value=(*value).clamp(-fast_parameter_limit(),fast_parameter_limit()); if old!=*value { FAST_TELEMETRY.with(|t|t.borrow_mut().parameter_projections+=1); } }
         if *value < -(BOUND as i64) || *value >= BOUND as i64 { return Err("training parameter exceeds circuit range".into()); }
     }
     Ok(gradient)
 }
 
 fn execute_training(op: &str, req: TrainingRequest, store: &mut HashMap<u64, TrainingData>) -> Result<serde_json::Value, String> {
+    if op=="train_committed" || op=="evaluate_images" { FAST_TELEMETRY.with(|t|*t.borrow_mut()=FastTelemetry::default()); }
     if op == "register_training" || op == "register_evaluation" {
         if req.images.len() != req.labels.len() || req.images.is_empty() || (op == "register_training" && req.data_salts.len() != req.labels.len()) {
             return Err("invalid registered training data".into());
@@ -184,7 +201,7 @@ fn execute_training(op: &str, req: TrainingRequest, store: &mut HashMap<u64, Tra
     if op == "drop_training" { store.remove(&req.client_id); return Ok(serde_json::json!({"profile":PROFILE})); }
     let data = store.get_mut(&req.client_id).ok_or("unregistered training dataset")?;
     if op == "train_committed" || op == "evaluate_images" {
-        if req.params.len() != 1166 || req.params.iter().any(|p| *p < -(BOUND as i64) || *p >= BOUND as i64) {
+        if req.params.len() != 1166 || req.params.iter().any(|p| *p < -(BOUND as i64) || *p >= BOUND as i64 || (BOUNDED_LEARNING && p.abs()>fast_parameter_limit())) {
             return Err("invalid initial model parameters".into());
         }
     }
@@ -266,5 +283,6 @@ fn execute_training(op: &str, req: TrainingRequest, store: &mut HashMap<u64, Tra
     data.schedule = schedule;
     data.snapshots = snapshots;
     Ok(serde_json::json!({"profile":PROFILE,"final_params":params,"checkpoints":commitments,"gradient_sum":gradient_sum,
-        "training_seconds":training_seconds,"commitment_seconds":committed_seconds,"feature_seconds":feature_start.elapsed().as_secs_f64(),"prototypes":prototypes}))
+        "training_seconds":training_seconds,"commitment_seconds":committed_seconds,"feature_seconds":feature_start.elapsed().as_secs_f64(),"prototypes":prototypes,
+        "range_stats":FAST_TELEMETRY.with(|t|t.borrow().clone())}))
 }

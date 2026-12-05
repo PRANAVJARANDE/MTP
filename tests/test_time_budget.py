@@ -1,6 +1,7 @@
 """Exercise the actual foreground supervisor's exit and timeout paths."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,29 @@ from run_non_iid_study import study_jobs
 
 
 class TimeBudgetTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows process-tree fallback')
+    def test_timeout_stops_grandchild_worker(self):
+        import ctypes
+        from ctypes import wintypes
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / 'grandchild.pid'
+            code = ("import subprocess,sys,time,pathlib; "
+                    "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)']); "
+                    f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); time.sleep(120)")
+            self.assertEqual(supervise([sys.executable, '-c', code], .002, directory), 124)
+            pid = int(pid_file.read_text())
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            if handle:
+                try:
+                    self.assertEqual(kernel.WaitForSingleObject(handle, 1000), 0)
+                finally:
+                    kernel.CloseHandle(handle)
+
     def test_pilot_preserves_full_data_and_both_distributions(self):
         _, jobs = study_jobs("configs/non_iid_12h_study.json")
         self.assertEqual(len(jobs), 2)

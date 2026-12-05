@@ -45,7 +45,7 @@ DEFAULTS = dict(
     data_dir="data", output_dir="outputs/non_iid_comparison/seed7_8clients_100rounds_threshold1",
     initial_model_path=None,
     calibration_proof_profile=CALIBRATION_PROFILE,
-    export_excel=True,
+    export_excel=True, proofs_enabled=True,
 )
 
 
@@ -60,9 +60,7 @@ def read_config(path):
     for key in integers:
         if type(cfg[key]) is not int or cfg[key] < (0 if key == "seed" else 1):
             raise ValueError("invalid " + key)
-    if cfg["num_clients"] != 8:
-        raise ValueError("this comparison requires the requested eight clients")
-    if cfg["train_samples"] < cfg["validation_samples"] + 8 or cfg["train_samples"] > 50000 or cfg["test_samples"] > 10000:
+    if cfg["train_samples"] < cfg["validation_samples"] + cfg["num_clients"] or cfg["train_samples"] > 50000 or cfg["test_samples"] > 10000:
         raise ValueError("invalid CIFAR data split")
     if cfg["proof_sample_count"] > 8:
         raise ValueError("at most eight distinct samples can be folded per audit")
@@ -71,14 +69,14 @@ def read_config(path):
             raise ValueError("invalid " + key)
     if cfg["dirichlet_alpha"] <= 0 or not 0 <= cfg["anomaly_decay"] < 1 or not 0 <= cfg["layer_threshold"] <= 1:
         raise ValueError("invalid partition, score, or layer settings")
-    for key in ("export_excel", "threshold_use_verification_history"):
+    for key in ("export_excel", "threshold_use_verification_history", "proofs_enabled"):
         if type(cfg[key]) is not bool:
             raise ValueError("invalid " + key)
     if cfg["initial_model_path"] is not None and (not isinstance(cfg["initial_model_path"], str) or not cfg["initial_model_path"]):
         raise ValueError("initial_model_path must be a nonempty path or null")
     if cfg["calibration_proof_profile"] not in (CALIBRATION_PROFILE, COMPACT_CALIBRATION_PROFILE):
         raise ValueError("unsupported calibration proof profile")
-    ThresholdVerificationSelector(8, cfg["proof_threshold"], cfg["threshold_direction"], cfg["pass_probability_decay"], cfg["threshold_use_verification_history"])
+    ThresholdVerificationSelector(cfg["num_clients"], cfg["proof_threshold"], cfg["threshold_direction"], cfg["pass_probability_decay"], cfg["threshold_use_verification_history"])
     return cfg
 
 
@@ -113,6 +111,19 @@ def classification(evaluation):
 
 
 class PairedExperiment:
+    def make_backend(self, *, calibration=False):
+        return CifarNovaBackend(profile=self.cfg['calibration_proof_profile']) if calibration else CifarNovaBackend()
+
+    def make_anomaly_tracker(self, state):
+        return AnomalyTracker(self.cfg['num_clients'], self.cfg['anomaly_decay'],
+                              {int(k): v for k, v in state['anomaly_scores'].items()})
+
+    def load_dataset(self, cfg):
+        return load_cifar("cifar10", cfg["data_dir"], download=False, train_samples=cfg["train_samples"], test_samples=cfg["test_samples"], seed=cfg["seed"])
+
+    def partition(self, labels, cfg):
+        return dirichlet_partition(labels, cfg["num_clients"], cfg["dirichlet_alpha"], cfg["seed"])
+
     def __init__(self, cfg, *, resume=False, until_round=None):
         self.cfg = cfg
         self.root = Path(cfg["output_dir"]).resolve()
@@ -121,7 +132,7 @@ class PairedExperiment:
         self.resume = resume
         self.started = time.perf_counter()
         self.secure = SecureGenerator()
-        dataset = load_cifar("cifar10", cfg["data_dir"], download=False, train_samples=cfg["train_samples"], test_samples=cfg["test_samples"], seed=cfg["seed"])
+        dataset = self.load_dataset(cfg)
         hold = stratified_indices(dataset.y_train, cfg["validation_samples"], cfg["seed"] + 97)
         train = np.setdiff1d(np.arange(len(dataset.y_train)), hold)
         self.x = CifarCompactVGG11.preprocess(dataset.x_train[train]).astype(np.int32)
@@ -130,7 +141,7 @@ class PairedExperiment:
         self.vy = dataset.y_train[hold]
         self.tx = CifarCompactVGG11.preprocess(dataset.x_test).astype(np.int32)
         self.ty = dataset.y_test
-        self.parts = dirichlet_partition(self.y, 8, cfg["dirichlet_alpha"], cfg["seed"])
+        self.parts = self.partition(self.y, cfg)
         if cfg["initial_model_path"] is None:
             self.initial = CifarCompactVGG11(cfg["seed"]).get_flat_params()
         else:
@@ -197,17 +208,17 @@ class PairedExperiment:
                 raise ValueError("invalid checkpoint round history")
             if state["condition"] != condition or any(row["round"] != index or row["condition"] != condition for index, row in enumerate(state["rounds"])):
                 raise ValueError("checkpoint has a different condition or incomplete round sequence")
-            if len(state["clients"]) != 8 * completed or sum(row["proof_count"] for row in state["rounds"]) != len(state["proofs"]):
+            if len(state["clients"]) != self.cfg["num_clients"] * completed or sum(row["proof_count"] for row in state["rounds"]) != len(state["proofs"]):
                 raise ValueError("checkpoint client/proof records do not reconcile")
             CifarCompactVGG11(params=state["global_params"])
             for key in ("anomaly_scores", "multipliers"):
                 values = state[key]
-                if set(values) != {str(i) for i in range(8)} or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in values.values()):
+                if set(values) != {str(i) for i in range(self.cfg["num_clients"])} or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in values.values()):
                     raise ValueError("invalid checkpoint " + key)
             return state
         return dict(condition=condition, initial_model_sha256=self.initial_hash, pairing_sha256=self.fingerprint,
                     completed_rounds=0, global_params=self.initial, statistics={}, rounds=[], clients=[], proofs=[],
-                    anomaly_scores={str(i): 1e-6 for i in range(8)}, multipliers={str(i): 1.0 for i in range(8)})
+                    anomaly_scores={str(i): 1e-6 for i in range(self.cfg["num_clients"])}, multipliers={str(i): 1.0 for i in range(self.cfg["num_clients"])})
 
     def save(self, state):
         directory = self.root / state["condition"]
@@ -246,8 +257,8 @@ class PairedExperiment:
             return
         directory = self.root / condition
         directory.mkdir(parents=True, exist_ok=True)
-        tracker = AnomalyTracker(8, cfg["anomaly_decay"], {int(k): v for k, v in state["anomaly_scores"].items()})
-        selector = ThresholdVerificationSelector(8, cfg["proof_threshold"], cfg["threshold_direction"],
+        tracker = self.make_anomaly_tracker(state)
+        selector = ThresholdVerificationSelector(cfg["num_clients"], cfg["proof_threshold"], cfg["threshold_direction"],
                        cfg["pass_probability_decay"], cfg["threshold_use_verification_history"],
                        {int(k): v for k, v in state["multipliers"].items()})
         backend = self.backend
@@ -265,7 +276,7 @@ class PairedExperiment:
                 mean_distance=0, mean_raw_score=0, mean_priority=0))
             self.save(state)
         for round_index in range(state["completed_rounds"] + 1, self.until + 1):
-            progress(f"[{condition}] round {round_index}/{cfg['num_rounds']} START; all 8 clients honest")
+            progress(f"[{condition}] round {round_index}/{cfg['num_rounds']} START; all {cfg['num_clients']} clients honest")
             started = time.perf_counter()
             initial = list(state["global_params"])
             statistics = {int(k): v for k, v in state["statistics"].items()}
@@ -273,6 +284,7 @@ class PairedExperiment:
             finals, intermediates, importance, prototypes, head_private = {}, {}, {}, {}, {}
             training_seconds = commitment_seconds = feature_seconds = calibration_seconds = 0.0
             communication_bytes = 0
+            numerical_diagnostics = {}
             for client, ids in enumerate(self.parts):
                 progress(f"[{condition}] round {round_index}: training client {client}, images={len(ids)}")
                 self.status(condition, "client_training", round=round_index, client_id=client,
@@ -281,6 +293,7 @@ class PairedExperiment:
                 schedules[client] = schedule
                 submission, response = train_native(backend, private[client], initial, schedule, round_index, prototypes=condition == "calibrated")
                 submissions[client] = submission
+                numerical_diagnostics[client] = {'image': response.get('range_stats', {})}
                 intermediates[client] = list(submission.final_params)
                 finals[client] = list(submission.final_params)
                 importance[client] = layer_importance_from_gradients(layers(response["gradient_sum"]))
@@ -298,6 +311,7 @@ class PairedExperiment:
                     head_schedules[client] = hs
                     head_submission, head_response = train_native(head_backend, head_private[client], finals[client], hs, round_index)
                     head_submissions[client] = head_submission
+                    numerical_diagnostics[client]['calibration'] = head_response.get('range_stats', {})
                     finals[client] = list(head_submission.final_params)
                     calibration_seconds += time.perf_counter() - t
             counts = {client: len(ids) for client, ids in enumerate(self.parts)}
@@ -305,9 +319,9 @@ class PairedExperiment:
             multipliers = dict(selector.probability_multipliers)
             selected, priorities = selector.select(scores)
             progress(f"[{condition}] round {round_index}: proof threshold={cfg['proof_threshold']}; selected={selected}; scores="
-                     + ", ".join(f"C{i}={priorities[i]:.4f}" for i in range(8)))
+                     + ", ".join(f"C{i}={priorities[i]:.4f}" for i in range(self.cfg["num_clients"])))
             round_proofs = []
-            for client in selected:
+            for client in (selected if cfg["proofs_enabled"] else []):
                 stem = directory / f"round-{round_index:03d}-client-{client:03d}-image"
                 round_proofs.append(self.audit_stage(backend, private[client], submissions[client], initial,
                     schedules[client], select_layers(importance[client], cfg["layer_threshold"]), stem,
@@ -317,12 +331,12 @@ class PairedExperiment:
                     round_proofs.append(self.audit_stage(head_backend, head_private[client], head_submissions[client], intermediates[client],
                         head_schedules[client], ["fc3"], stem, condition, round_index, "calibration"))
                 selector.update_after_verification({client: True})
-            values = np.asarray([finals[i] for i in range(8)], dtype=np.int64)
-            weights = np.asarray([counts[i] for i in range(8)], dtype=np.int64)
+            values = np.asarray([finals[i] for i in range(self.cfg["num_clients"])], dtype=np.int64)
+            weights = np.asarray([counts[i] for i in range(self.cfg["num_clients"])], dtype=np.int64)
             aggregate = (values * weights[:, None]).sum(axis=0) // weights.sum()
             aggregate_delta = np.average(values - np.asarray(initial), weights=weights, axis=0)
             rows = []
-            for client in range(8):
+            for client in range(self.cfg["num_clients"]):
                 delta = values[client] - np.asarray(initial)
                 distance = float(np.linalg.norm(delta - aggregate_delta) / 65536)
                 denom = np.linalg.norm(delta) * np.linalg.norm(aggregate_delta)
@@ -331,17 +345,18 @@ class PairedExperiment:
                 prior_streak = previous[-1]["audit_streak"] if previous else 0
                 own_proofs = [p for p in round_proofs if p["client_id"] == client]
                 rows.append(dict(condition=condition, round=round_index, client_id=client, sample_count=counts[client],
+                    numeric_diagnostics=numerical_diagnostics[client],
                     raw_anomaly_score=scores[client], verification_multiplier=multipliers[client],
                     threshold_score=priorities[client], proof_requested=client in selected,
                     raw_threshold_exceeded=scores[client] >= cfg["proof_threshold"] if cfg["threshold_direction"] == "above" else scores[client] <= cfg["proof_threshold"],
                     distance=distance, cosine=cosine, update_norm=float(np.linalg.norm(delta) / 65536),
-                    audit_streak=prior_streak + 1 if client in selected else 0,
+                    audit_streak=prior_streak + 1 if own_proofs else 0,
                     proof_count=len(own_proofs), proving_seconds=sum(p["proving_seconds"] for p in own_proofs),
                     calibration_applied=client in head_submissions, calibration_steps=len(head_schedules.get(client, ())),
                     actually_malicious=False))
             if condition == "calibrated":
                 statistics = aggregate_prototypes(prototypes)
-                communication_bytes += len(json.dumps(statistics).encode()) * 8
+                communication_bytes += len(json.dumps(statistics).encode()) * cfg["num_clients"]
             evaluate = round_index % cfg["evaluation_interval"] == 0 or round_index == self.until
             if evaluate:
                 progress(f"[{condition}] round {round_index}: evaluating validation accuracy on {len(self.vy)} images")
@@ -351,7 +366,8 @@ class PairedExperiment:
                 validation_accuracy=validation["accuracy"] if validation else None,
                 validation_loss=validation["loss"] if validation else None,
                 test_accuracy=test["accuracy"] if test else None, test_loss=test["loss"] if test else None,
-                audit_count=len(selected), proof_count=len(round_proofs), proof_bytes=sum(p["proof_bytes"] for p in round_proofs),
+                proof_execution="executed" if cfg["proofs_enabled"] else "not_executed",
+                audit_count=len(selected) if cfg["proofs_enabled"] else 0, proof_count=len(round_proofs), proof_bytes=sum(p["proof_bytes"] for p in round_proofs),
                 training_seconds=training_seconds, calibration_seconds=calibration_seconds, commitment_seconds=commitment_seconds,
                 feature_seconds=feature_seconds, communication_bytes=communication_bytes,
                 mean_distance=float(np.mean([r["distance"] for r in rows])),
@@ -370,7 +386,7 @@ class PairedExperiment:
                 write_json(directory / "test_final.json", dict(round=round_index, **test))
             accuracy = f"{validation['accuracy']:.2%}" if validation else "not evaluated"
             loss = f"{validation['loss']:.6f}" if validation else "not evaluated"
-            progress(f"[{condition}] round {round_index}/{cfg['num_rounds']} SAVED: clients audited={len(selected)}, proofs={len(round_proofs)}, validation_accuracy={accuracy}, validation_loss={loss}, wall={record['wall_seconds']:.1f}s")
+            progress(f"[{condition}] round {round_index}/{cfg['num_rounds']} SAVED: clients audited={record['audit_count']}, proofs={len(round_proofs)}, validation_accuracy={accuracy}, validation_loss={loss}, wall={record['wall_seconds']:.1f}s")
             if cfg["export_excel"] and (round_index % cfg["report_interval"] == 0 or round_index == self.until):
                 self.export_report()
             self.status(condition, "round_completed", round=round_index, completed_rounds=round_index)
@@ -390,13 +406,13 @@ class PairedExperiment:
 
     def run(self):
         states = [self.load_state(condition) for condition in CONDITIONS]
-        progress(f"Paired comparison: 8 honest clients; train={len(self.y)}, validation={len(self.vy)}, test={len(self.ty)}; seed={self.cfg['seed']}, alpha={self.cfg['dirichlet_alpha']}")
+        progress(f"Paired comparison: {self.cfg['num_clients']} honest clients; train={len(self.y)}, validation={len(self.vy)}, test={len(self.ty)}; seed={self.cfg['seed']}, alpha={self.cfg['dirichlet_alpha']}")
         progress(f"Initial model SHA256={self.initial_hash}; validation every {self.cfg['evaluation_interval']} round(s); output={self.root}")
         progress("Saved rounds: " + ", ".join(f"{s['condition']}={s['completed_rounds']}" for s in states))
         if any(state["completed_rounds"] < self.until for state in states):
             with ExitStack() as stack:
-                self.backend = stack.enter_context(CifarNovaBackend())
-                self.head_backend = stack.enter_context(CifarNovaBackend(profile=self.cfg["calibration_proof_profile"]))
+                self.backend = stack.enter_context(self.make_backend())
+                self.head_backend = stack.enter_context(self.make_backend(calibration=True))
                 self.status("both", "registering_datasets")
                 self.private = {}
                 for client, ids in enumerate(self.parts):

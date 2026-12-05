@@ -69,10 +69,12 @@ class CifarNovaBackend:
     private witness is sent. No simulator or alternative profile is accepted.
     """
 
-    def __init__(self, executable: str | Path | None = None, *, profile: str = VGG_PROFILE) -> None:
+    def __init__(self, executable: str | Path | None = None, *, profile: str = VGG_PROFILE,
+                 learning_only: bool = False, learning_denominator: int = 1024, bounded_learning: bool = False) -> None:
         if profile not in (VGG_PROFILE, CALIBRATION_PROFILE, COMPACT_CALIBRATION_PROFILE, JOINT_PROFILE):
             raise ValueError("unsupported VGG11 circuit profile")
         self.profile = profile
+        self.learning_only = learning_only
         suffix = ".exe" if os.name == "nt" else ""
         binary = "vgg11-joint-prover" if profile == JOINT_PROFILE else "vgg11-calibration-compact-prover" if profile == COMPACT_CALIBRATION_PROFILE else "vgg11-calibration-prover" if profile == CALIBRATION_PROFILE else "vgg11-prover"
         default = ROOT / "native" / "zkvfl-prover" / "target" / "release" / f"{binary}{suffix}"
@@ -95,6 +97,13 @@ class CifarNovaBackend:
             raise ProverUnavailable("Could not start the native VGG11 Nova prover") from exc
         try:
             self.info = self._call({"op": "info"})
+            if bool(self.info.get('bounded_learning',False)) != bounded_learning or (bounded_learning and not learning_only):
+                raise ProverUnavailable('Bounded training requires an explicit learning-only numerical profile')
+            if learning_only:
+                if learning_denominator not in (1024, 8192) or self.info.get('proofs_disabled') is not True or self.info.get('learning_denominator') != learning_denominator:
+                    raise ProverUnavailable(f'Expected the explicit learning-only worker with SGD step 1/{learning_denominator}')
+            elif self.info.get('proofs_disabled') or self.info.get('learning_denominator', 128) != 128:
+                raise ProverUnavailable('A learning-only worker cannot be used for the trusted proof protocol')
             if self.info.get("profile") != self.profile or "error" in self.info:
                 raise ProverUnavailable(
                     f"Native prover profile {self.info.get('profile')!r} does not match {self.profile}. "
@@ -167,6 +176,8 @@ class CifarNovaBackend:
         return tuple(commitments)
 
     def prove(self, expected: dict[str, Any], witnesses: list[dict[str, Any]]) -> dict[str, Any]:
+        if self.learning_only:
+            raise ProofGenerationError('Proof generation is disabled in learning-only mode')
         if not _valid_expected(expected) or len(witnesses) != len(expected["queue"]):
             raise ValueError("a valid server statement and one witness per challenge are required")
         if expected.get("circuit_profile") != self.profile:
@@ -189,6 +200,8 @@ class CifarNovaBackend:
         }
 
     def verify(self, expected: dict[str, Any], proof: dict[str, Any] | None) -> bool:
+        if self.learning_only:
+            return False
         self.last_verify_seconds = 0.0
         if not _valid_expected(expected) or not isinstance(proof, dict) or proof.get("profile") != self.profile:
             return False
